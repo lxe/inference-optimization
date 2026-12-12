@@ -4,11 +4,9 @@ name: Reuse sparse-attention indexer selections across MTP draft steps
 category: attention-kernels
 secondary_categories:
   - speculative
-summary: "When an MTP head drafts several tokens in a row, compute the sparse-attention indexer's
-  top-k block selection once at the first draft step and reuse it for the following steps instead of
-  re-scoring every pooled key block each iteration; vLLM's Qwen4 recipe turns this on
-  (index_share_for_mtp_iteration: true), and q4x recorded it as a plan, unbuilt and unmeasured."
+summary: "Keep the first sparse block selection during an MTP draft chain and append each newly drafted position. q4x uses this in its fixed-length stochastic graph."
 hardware:
+  - "RTX 3090 (sm_86)"
   - any CUDA GPU
 hardware_features: []
 model_features:
@@ -25,6 +23,10 @@ related:
   - cuda-graph-draft-loop
   - cooperative-single-launch-draft-steps
 projects:
+  - project: q4x
+    status: default
+    date: 2026-12-11
+    result: "Implemented in the fixed-length stochastic MTP graph. A five-step sparse chain skips four indexer searches. Separate acceptance and latency deltas were not measured."
   - project: q4x
     status: planned
     date: 2026-12-03
@@ -49,38 +51,35 @@ scoring and top-k.
 
 ## How it works
 
-As described in vLLM's recipe, the model config flag `index_share_for_mtp_iteration: true` makes the MTP draft loop
-keep the sparse indexer's top-k block list from its first iteration and pass it to the attention of subsequent
-iterations. The q4x notes record only the flag and its purpose; neither the vLLM implementation details nor a q4x
-design were written down.
-
-A re-implementation would look like this (not built or verified in our projects): on draft step 1, run the
-indexer score and top-k for the draft position and store the selected block ids; on steps 2..d, skip the indexer and
-attend over the stored blocks plus the window, which still contains the newly drafted tokens. The verify pass on
-the target model runs its own indexer, so drafted-token quality is the only thing at stake.
+The vLLM Qwen4 recipe enables `index_share_for_mtp_iteration`. In q4x, the first draft query scores
+the pooled keys, selects up to 512 complete blocks of four positions and includes the unpooled tail.
+Keep that expanded list and its count on the GPU. On each subsequent single-token draft step append
+the current position and increment the count. Attention reads the updated list without repeating the
+pooled-key scan and radix selection.
 
 ## Why it fits the hardware and the model
 
-The indexer scans every pooled key block, so its cost grows with context while sparse attention itself is fixed at
-512 blocks. At long context the per-step indexer is a large share of a draft step: Volta measured the
-DeepSeek-style CUDA-core indexer at 99 of a 294 ms prefill step at 40K context, and qfnx cut its own indexer from
-0.65 to 0.07 ms only by moving it to tensor cores. Each skipped indexer pass in the draft loop saves one full scan.
-Draft positions differ by one token, which changes at most the newest block, so the selection is a good
-approximation. It would matter less at short context, where the indexer is cheap or the layer runs dense.
+At long context the scan grows with the number of pooled keys. Appending a position has constant cost.
+For context, Volta attributed 99 ms of a 294 ms prefill step at 40K to its DeepSeek indexer. In qfnx,
+moving the scorer to tensor cores reduced indexer time from 0.65 to 0.07 ms. Those measurements show
+why the cost is worth profiling, but neither measures draft selection reuse.
+
+The q4x graph uses one attention mode for its whole chain. If the first and last steps straddle the
+dense-to-sparse threshold it falls back to ordinary drafting.
 
 ## Results
 
-None. q4x recorded the idea in its blueprint on 2026-12-03 next to its MTP depth plan (native MTP greedy acceptance
-from Unsloth and vLLM: ~89% at depth 1, ~68% at depth 2, the MTP optimum, ~48-51% at depth 3) and has not built it. q4x's native MTP runs
-the Qwen4 layer-40 full-attention MoE drafter; whether that layer uses the QSA indexer in q4x is not recorded.
+The December 11 implementation skips four of five searches in an eligible five-token chain.
+The available timing also includes changes to graph capture and draft head precision, so the benefit
+of selection reuse alone is unknown.
 
 ## Tradeoffs and pitfalls
 
-- The reused selection is stale by up to d-1 tokens. Any acceptance loss shows up only in tokens per step, so
-  measure acceptance with and without sharing at the target draft depth before keeping it.
-- Only the draft path may share. The target verify must compute its own selection, or outputs change.
-- At depth 1 there is nothing to share; the saving scales with draft depth, and the research notes (from Unsloth
-  and vLLM, not measured in q4x) put the MTP optimum at depth 2, so the saving there is one indexer pass per step.
+A new query can change scores for every old block. Reuse approximates the draft proposal, and the
+target must select independently. Check tokens accepted per step against a fresh search at each depth.
+Reserve room for all selected positions, the initial partial block and every append. With 512 blocks,
+three tail positions and six additional steps, that is 2,057 positions for a single chain. Reset the
+count for each new chain and leave the dense sentinel untouched.
 
 <!-- BEGIN GENERATED REFERENCES -->
 

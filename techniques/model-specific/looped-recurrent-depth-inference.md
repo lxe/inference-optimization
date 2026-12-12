@@ -302,7 +302,7 @@ the bar was not met, which is what sent the GPU work toward the fold and ablatio
 ## Related techniques
 
 - [Weight-edit overlay GGUF carrying only changed dense tensors](<../serving-system/dense-weight-edit-overlay-gguf.md>)
-- [Runtime model-variant overlays: low-rank writer projections or lm_head-only swaps](<../serving-system/runtime-low-rank-model-overlays.md>)
+- [Runtime writer, output head and attention overlays](<../serving-system/runtime-low-rank-model-overlays.md>)
 - [Reference parity for LoRA adapters and runtime weight overlays](<../methodology/adapter-overlay-reference-parity.md>)
 - [Memory-placement (L2 slice / pad) noise model for small-shape timing](<../methodology/memory-placement-timing-noise.md>)
 - [Teacher-logit KL / top-1 / PPL quality gate against stored top-k teacher log-probs](<../methodology/teacher-logit-kl-quality-gate.md>)

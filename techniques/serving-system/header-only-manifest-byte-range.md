@@ -134,7 +134,7 @@ download runs.
 ## Related techniques
 
 - [Override the native MTP head with retrained multi-step-rollout weights](<../speculative/retrained-mtp-head-override.md>)
-- [Runtime model-variant overlays: low-rank writer projections or lm_head-only swaps](<./runtime-low-rank-model-overlays.md>)
+- [Runtime writer, output head and attention overlays](<./runtime-low-rank-model-overlays.md>)
 - [Single-file Q4X container: magic + JSON header + 64-byte-aligned mmap tensor sections](<./q4x-aligned-json-header-container.md>)
 - [Split giant checkpoint shards into ~5 GB parts for object-store downloads](<./object-store-shard-splitting.md>)
 - [Parallel hedged byte-range downloads for weight hydration from object storage](<./parallel-hedged-range-download-hydration.md>)

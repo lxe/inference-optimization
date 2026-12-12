@@ -23,18 +23,24 @@ model_features:
   - interleaved M-RoPE, mrope_section [11, 11, 10]
   - MTP head continuing after image tokens
 models:
+  - "Qwen4-35B-A3B"
   - Qwen3.5 0.8B-9B
   - Qwen3.8-27B
   - Qwen3.8-27B-Twin-Turbo-709
   - Qwen3.8-Flash-Next
 bottleneck: other
 related:
+  - "expanded-image-prefix-cache-keys"
   - vision-tower-host-streaming
   - vision-tower-in-host-ram-or-cpu
   - tokenizer-parity-probe
   - teacher-forced-reference-accuracy
   - segment-aware-chat-template-tokenization
 projects:
+  - project: q4x
+    status: default
+    date: 2026-12-11
+    result: "A 16-entry host cache stores merged BF16 visual rows. A second cache keyed in expanded positions reused 1,635 positions on a follow-up."
   - project: pocket-engine
     status: default
     date: 2026-10-12
@@ -149,6 +155,13 @@ answers, not crashes. Running the encoder in-process avoids a second server and 
 | qfnx | RTX 5090 | 27-block tower | 512x512 10.7 ms, 1024x1024 95.7 ms; 2-block tower vs FP32 reference 5.4e-3 relative RMS |
 | qfnx | 2x RTX 3090 | live 21-request suite vs Strata | 3/3 vision correct; vision decode 77.46 vs 74.33 tok/s (v1) |
 
+### Reusing the merged vision output
+
+For q4x, store the merged BF16 rows and grid dimensions before substituting them into the prompt.
+At 2,048 channels, each visual token costs 4 KiB. A 2,048-token image therefore uses 8 MiB for its rows,
+or up to 128 MiB for 16 such entries before overhead. A lookup can also supply the visual length needed
+to plan prefix reuse. See [expanded-image-prefix-cache-keys](<../kv-cache/expanded-image-prefix-cache-keys.md>) for the mapping and the changed-image control.
+
 ## Tradeoffs and pitfalls
 
 - **Round half to even in `smart_resize`.** HF's `smart_resize` (factor 32, aspect ratio under 200) rounds each side
@@ -183,6 +196,7 @@ answers, not crashes. Running the encoder in-process avoids a second server and 
 
 ## Related techniques
 
+- [Image-aware prefix caching with expanded visual spans](<../kv-cache/expanded-image-prefix-cache-keys.md>)
 - [Vision tower weights in pinned host RAM, streamed to the GPU block by block](<../offload-memory/vision-tower-host-streaming.md>)
 - [Vision tower kept in host RAM, loaded lazily or run on CPU](<../offload-memory/vision-tower-in-host-ram-or-cpu.md>)
 - [Tokenizer parity probe via /tokenize before routing](<../serving-system/tokenizer-parity-probe.md>)

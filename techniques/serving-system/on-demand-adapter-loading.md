@@ -150,7 +150,7 @@ adapter requests at endpoint creation.
 
 - [Batched unmerged multi-LoRA serving (Punica-style shrink/expand)](<./batched-unmerged-multi-lora.md>)
 - [Per-request least-loaded pool routing with adapter affinity, per-node in-flight caps, a priority router queue, 429 Retry-After and queue-depth scale-out](<./least-loaded-pool-routing-adapter-affinity.md>)
-- [Runtime model-variant overlays: low-rank writer projections or lm_head-only swaps](<./runtime-low-rank-model-overlays.md>)
+- [Runtime writer, output head and attention overlays](<./runtime-low-rank-model-overlays.md>)
 - [Reference parity for LoRA adapters and runtime weight overlays](<../methodology/adapter-overlay-reference-parity.md>)
 - [llama.cpp router mode serving several GGUF models with projectors from one endpoint](<./llama-cpp-router-multi-model.md>)
 - [Per-model engine images when no released engine supports an architecture](<./per-model-engine-builds.md>)

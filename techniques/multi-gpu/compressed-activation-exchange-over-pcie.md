@@ -30,6 +30,7 @@ models:
   - Qwen3.8-Flash-Next (177B)
 bottleneck: PCIe
 related:
+  - "three-stream-expert-prefill-exchange"
   - lock-free-cross-gpu-handoff-mapped-host-wait-value
   - write-combined-host-store-coalescing
   - moe-expert-split-across-gpus
@@ -39,6 +40,10 @@ related:
   - lossless-activation-compression-for-collectives
   - tensor-parallel-tp2-over-pcie
 projects:
+  - project: q4x
+    status: default
+    date: 2026-12-11
+    result: "4K MTP decode rose from 440.1 to 446.5 tokens/s with Q8 exchange. The teacher KL cost depended on verification width."
   - project: q4x
     status: default
     date: 2026-12-04
@@ -136,6 +141,15 @@ and launch order. Halving those bytes changes almost nothing, and the pack/unpac
 | qfnx | the test machine, 2,048-token prefill, round 2 | wait for partials 469 -> 27 ms (the profile showed 1,901.55 ms / 36.2% of time before, 26.6 ms / 2.8% after); prefill 1,956-2,020 tok/s, 4.7x qfnx v2; KL 0.0078258 bit-identical to round 1 |
 | qfnx (rejected) | decode exchange in f16 (`QFNX_XCHG_F16=1`) | the test machine: GPU1 busy 9.17 vs 9.18 ms, wait_gpu1 3.25 -> 3.00 ms; 5090: verify 6.4 -> 6.9 ms; MoE sublayer error 2.9e-6 -> 3.0e-4 |
 
+### Q8 exchange at different verification widths
+
+On two RTX 3090s with the original 5.20 bpw checkpoint and NVFP4 KV, q4x compared the compressed
+return path with BF16 after fixing the reduction order. At width 8, mean KL against the BF16 teacher
+rose from 0.152221 to 0.152820. At width 16 it rose from about 0.1518 to 0.1576. The 4K MTP run gained
+6.4 tokens/s. Evaluate both the usual verification width and the widest enabled bucket before making
+compression the default. Large prefill batches can separately overlap transfers using
+[three-stream-expert-prefill-exchange](<./three-stream-expert-prefill-exchange.md>).
+
 ## Tradeoffs and pitfalls
 
 - Precision: Q8 adds a rounding to expert inputs and outputs. q4x's layer parity gates stayed within tolerance; qfnx
@@ -157,6 +171,7 @@ and launch order. Halving those bytes changes almost nothing, and the pack/unpac
 
 ## Related techniques
 
+- [Three-stream activation exchange for expert-split prefill](<./three-stream-expert-prefill-exchange.md>)
 - [Lock-free cross-device handoff via flags in mapped write-combined host memory (cuStreamWaitValue32/WriteValue32)](<./lock-free-cross-gpu-handoff-mapped-host-wait-value.md>)
 - [Coalesced full-burst stores into write-combined host memory](<../low-level-gpu/write-combined-host-store-coalescing.md>)
 - [Expert-split MoE across GPUs with routing-frequency balance and disjoint expert caches](<../moe/moe-expert-split-across-gpus.md>)

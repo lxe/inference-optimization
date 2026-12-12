@@ -34,6 +34,10 @@ related:
 projects:
   - project: q4x
     status: default
+    date: 2026-12-11
+    result: "The revised 5.20 and 6.00 bpw builds kept each quantizer call on one GPU and divided layers between workers."
+  - project: q4x
+    status: default
     date: 2026-12-03
     result: exllamav3 multi-GPU quantize corrupted L00-L08 (rel-RMSE 1.44, KL 0.9886); single-GPU pool
       tiles had rel-RMSE 0.018-0.045 and the rebuilt model scored KL 0.1479; one 3090 does a 5.0 bpw
@@ -144,6 +148,14 @@ Per-job times on one RTX 3090 at 5.0 bpw (`k2=10`, mul1 codebook, per-expert Hes
 9-16, both roles) finished in 487.1 s on the pair. No timing for the exllamav3 multi-GPU path was recorded in a form
 we could check, so the pool's speed advantage over it is unmeasured. (One harvest note puts the multi-GPU path at
 about 75 s per layer over the x4 link; no log backing that figure was found.)
+
+### Layer partitions and corruption checks
+
+q4x restricted each batched LDLQ invocation to one device and exposed layer ranges for independent workers.
+Its 5–6 bit Trellis runs checked mean proxy error below 0.005 and maximum below 0.03 for both gate/up
+and down tiles. These thresholds catch gross failures on this recipe. A corrupt tile previously had an
+ordinary proxy score, so also dequantize samples from each worker and evaluate the assembled model.
+Cache keys should include the calibration data, shrinkage and damping to prevent reuse across sweeps.
 
 ## Tradeoffs and pitfalls
 

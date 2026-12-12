@@ -163,7 +163,7 @@ could only swap `lm_head`, not the backbone.
 
 ## Related techniques
 
-- [Runtime model-variant overlays: low-rank writer projections or lm_head-only swaps](<../serving-system/runtime-low-rank-model-overlays.md>)
+- [Runtime writer, output head and attention overlays](<../serving-system/runtime-low-rank-model-overlays.md>)
 - [Weight-edit overlay GGUF carrying only changed dense tensors](<../serving-system/dense-weight-edit-overlay-gguf.md>)
 - [Runtime activation steering: control vectors and neuron directions applied to the residual stream](<./runtime-control-vector-steering.md>)
 - [Undo GGUF Gated DeltaNet conventions at load (folded +1 norms, A = -exp(A_log), tiled value-head order)](<./undo-gguf-gdn-conventions-at-load.md>)

@@ -528,6 +528,12 @@ sources:
     title_status: verified
     metadata_url: https://huggingface.co/api/models/z-lab/Qwen3.8-27B-DFlash2
     published: 2026-08-15
+  - url: https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B
+    title: ukisai/Swift-Qwen4-35B-A3B
+    kind: model
+    title_status: verified
+    metadata_url: https://huggingface.co/api/models/ukisai/Swift-Qwen4-35B-A3B
+    published: 2026-12-07
 ---
 
 # huggingface.co references

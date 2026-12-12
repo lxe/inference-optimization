@@ -31,6 +31,7 @@ models:
   - Nanbeige4.3-3B
 bottleneck: memory bandwidth
 related:
+  - "cuda-graph-draft-loop"
   - native-mtp-chained-self-speculation
   - dflash-block-diffusion-drafter
   - fused-sharded-draft-head-topk
@@ -40,6 +41,10 @@ related:
   - temperature-matched-stochastic-drafting
   - lm-head-embedding-requant
 projects:
+  - project: q4x
+    status: default
+    date: 2026-12-11
+    result: "The 40,960-row MTP head shrank from 85 to 41.25 MiB at load. Five-step drafting was reported at 1.82–1.94 ms versus 2.01 ms across the optimization pass."
   - project: pocket-engine
     status: default
     date: 2026-10-13
@@ -162,6 +167,18 @@ head cut the draft `lm_head` 4.9x (`419 MB` `Q6_K` 166K -> `85 MB` `Q4_0` 49K) w
 prose, 94.00% tool XML, and 85.19% Chinese. Paired with `NBX_DFLASH_W4=1`, spec step dropped from 10.58 to 9.71 ms and
 4-case greedy average rose from 240.1 to 253.7 tok/s (`333.5` code, 512/512 exact).
 
+### Repack only the draft rows at load time
+
+q4x gathers the chosen rows from a Q8_0 output head. With MTP and no DFlash2, dequantize four
+32-value blocks at a time, find the maximum absolute value across those 128 weights and repack them
+as signed four-bit values with one FP16 scale. At width 2,048 each row goes from 2,176 to 1,056 bytes.
+This saves 218.75 MiB of logical reads over five full scans of the draft head. Actual DRAM traffic
+depends on caching.
+
+Keep the full target projection unchanged. The acceptance test needs the probabilities produced by
+the repacked draft head. In q4x the Q8 fallback allows a matched comparison. Timing also changed with
+graph chaining and index reuse, so measure draft time and acceptance separately.
+
 ## Tradeoffs and pitfalls
 
 - **The list is language- and domain-specific, and misses are expensive.** HyperQwen's list (English, Danish,
@@ -202,6 +219,7 @@ prose, 94.00% tool XML, and 85.19% Chinese. Paired with `NBX_DFLASH_W4=1`, spec 
 
 ## Related techniques
 
+- [CUDA-graph the draft model / MTP draft loop](<./cuda-graph-draft-loop.md>)
 - [Native MTP-layer self-speculation chained for multiple drafts](<./native-mtp-chained-self-speculation.md>)
 - [DFlash/DFlash2 block-diffusion drafter](<./dflash-block-diffusion-drafter.md>)
 - [Fused and vocab-sharded draft-head argmax/top-k reduction](<./fused-sharded-draft-head-topk.md>)

@@ -32,6 +32,7 @@ models:
   - Qwen3.8-Flash-Next
 bottleneck: latency/launch
 related:
+  - "deterministic-fixed-order-reductions"
   - hyper-connection-sinkhorn-mix-kernels
   - hyper-connection-redundant-work-elimination
   - low-rank-hyper-connection-tensor-core-kernels
@@ -42,6 +43,10 @@ related:
   - in-house-persistent-megakernel-attempts
   - software-grid-barrier-parity-counters
 projects:
+  - project: q4x
+    status: default
+    date: 2026-12-11
+    result: "The 2,048-row prefill profile reported 79.1 to 63.0 ms for hyper-connections with a fused Q8 path. Decode and verification use different launch shapes."
   - project: dsx
     status: default
     date: 2026-10-23
@@ -129,7 +134,7 @@ combine with the next sublayer's grouped norm ("kills 40 hc_combine launches + 4
 `moe_combine_hc_and_norm` does the same after MoE; `quantize_bf16_to_q8r` writes the Q8 copy for the next GEMV.
 M=1 decode uses separate 2-row CUDA-core kernels (`hc_down_inject_t1`, `hc_up_mix_t1`).
 
-q4x planned. A persistent kernel fusing hc_down-inject (currently split-K with `atomicAdd` and a pre-zero) and
+q4x planned. A persistent kernel fusing hc_down-inject (originally split-K with `atomicAdd` and a pre-zero) and
 hc_up-mix behind a cooperative grid barrier, following Alssndr0's `hc_chain.py`: half the launches and
 deterministic results with zero atomics. A Claude wave-4 profile found both HC kernels latency-bound at ~35% of DRAM
 throughput, which is the case where a persistent kernel helps.
@@ -163,6 +168,17 @@ per-kernel time more than it saved in launches, inside a CUDA graph where launch
 | qfnx | fused HC site at T=1 | RTX 3090 layer bench, graph-timed | hc+gdn 138.0 -> 145.6 us, hc+qsa 158.3 -> 162.9 us; down+inject 11.84 -> 15.88 us, up+mix(+q8) 12.23 -> 14.67 us; dropped |
 | q4x | persistent hc chain | planned | projected -150 to -250 us per step (162 HC launches, 1.21 ms) |
 
+### Projection and gate fusion by token count
+
+The Qwen4 mixer needs 256 low-rank components and four injection gates from the same input. Use one
+260-output projection for prefill, then combine the up projection and residual mix. Skip the FP32 normalized
+copy when the consumer only reads BF16. For a single row q4x uses Q8 matrix-vector kernels. Small verification
+batches retain split-K partials in separate slots for [deterministic-fixed-order-reductions](<../numerics/deterministic-fixed-order-reductions.md>).
+
+The 2,048-row profile on two RTX 3090s fell from 79.1 to 63.0 ms per chunk for the whole mixer path.
+A later variant split work into 128 thread blocks at sites that do not emit Q8. No separate throughput
+gain was established for that grid change.
+
 ## Tradeoffs and pitfalls
 
 - Launch-only fusion is the weak case. dsx's `DSX_FUSE4` was bit-identical and removed 80 launches per token, yet
@@ -192,6 +208,7 @@ per-kernel time more than it saved in launches, inside a CUDA graph where launch
 
 ## Related techniques
 
+- [Deterministic fixed-order reductions instead of float atomics](<../numerics/deterministic-fixed-order-reductions.md>)
 - [DeepSeek hyper-connection mix kernels: parallel Sinkhorn and split partial/reduce dots](<./hyper-connection-sinkhorn-mix-kernels.md>)
 - [Hyper-connection redundant-work elimination: premix reuse, aliased reduce reuse, Sinkhorn fixed-point exit](<./hyper-connection-redundant-work-elimination.md>)
 - [Low-rank 4-stream hyper-connection kernels with token-count path selection (CUDA-core T=1, BF16/INT8 MMA small-M)](<./low-rank-hyper-connection-tensor-core-kernels.md>)

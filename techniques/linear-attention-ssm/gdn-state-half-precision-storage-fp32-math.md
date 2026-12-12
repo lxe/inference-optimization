@@ -32,6 +32,7 @@ models:
   - Qwen3.8-Flash-Next
 bottleneck: VRAM capacity
 related:
+  - "int8-per-token-head-kv-cache"
   - gdn-decode-register-resident-state
   - gdn-decode-transposed-zero-barrier
   - replay-ssm-verify-rollback
@@ -39,6 +40,10 @@ related:
   - hybrid-prefix-cache-periodic-state-anchors
   - gdn-in-kernel-prefix-snapshot
 projects:
+  - project: q4x
+    status: superseded
+    date: 2026-12-11
+    result: "FP16 storage was superseded by FP32 across 30 Gated DeltaNet layers at a cost of 30 MiB per sequence. The quality run changed attention kernels as well."
   - project: other:hyperqwen
     status: default
     date: 2026-08-17
@@ -122,7 +127,7 @@ they use and where they round:
   kernel holds a head's state in registers (threads 2j and 2j+1 own rows 0..63 and 64..127 of column j), so the
   conversion is a register-level unpack on load and a single `__floats2bfloat162_rn` round on store. Speculative
   spare slots and prefix-cache snapshots are BF16 as well. Per request: 25 MB on 9B, 75 MB on 27B.
-- **q4x.** `gdn_recurrent_f16` reads `S` as `half2` / `uint2`, upcasts, runs the update in FP32 and writes FP16.
+- **q4x (original FP16 path).** `gdn_recurrent_f16` reads `S` as `half2` / `uint2`, upcasts, runs the update in FP32 and writes FP16.
   The state is stored transposed, `S[hv][dv][dk]`, and laid out so consecutive lanes read consecutive elements
   (each warp reads 64 contiguous bytes). An earlier strided index wasted three quarters of each transaction; the
   layout fix and the FP16 type landed together. Qwen4-35B-A3B has 30 GDN layers x 32 heads, so the state is 1 MB
@@ -159,12 +164,23 @@ most one rounding of the state, which is the same order as the BF16 or FP16 roun
 The BF16 results in pocket-engine are on Qwen3.5 at generations up to 512 tokens; in two of the three checks BF16
 agreed with Transformers slightly more often than FP32, which says the difference is in the noise there.
 
+### Rechecking state precision after changing the KV format
+
+The December 11 q4x build stores the persistent matrix in FP32, including the state used to
+commit accepted draft tokens. Each layer holds 32 matrices of 128 × 128 values. Two additional bytes
+per value cost 1 MiB per layer. Vectorized `float4` accesses move four adjacent values at once.
+
+With INT8 KV on both sides, six-sequence teacher KL moved from 0.12892 to 0.12811 across the update.
+It also changed sparse attention and indexer tie handling. The earlier NVFP4 KV result of 0.15757
+is a different baseline. To measure state rounding alone, hold KV, selection order and verification
+width fixed and compare both ordinary decode and replay after a rejection.
+
 ## Tradeoffs and pitfalls
 
 - **The evidence conflicts across models.** HyperQwen (Qwen3.8-27B) and pocket-engine (Qwen3.5) saw no quality
   change; Strata reported a PPL rise on Qwen4-35B-A3B of 8.552 -> 8.710 with FP16 and 8.797 with BF16. The q4x
-  agent's Strata analysis recommended "keep GDN recurrent state strictly FP32", yet q4x kept FP16 storage because
-  it passed its own KL gates. qfnx, the most recent port, defaults to F32 and keeps F16 as an option. Re-measure per
+  agent's Strata analysis recommended "keep GDN recurrent state strictly FP32", and q4x initially kept FP16 storage because
+  it passed its own KL gates. qfnx defaults to F32 and keeps F16 as an option. Re-measure per
   model with a teacher-logit KL or PPL gate before making 16-bit state the default.
 - **FP16 vs BF16.** HyperQwen and q4x chose FP16 for its 10 mantissa bits; pocket-engine chose BF16 (its commit
   gives no reason for the type) and measured no loss against Transformers.
@@ -196,6 +212,7 @@ agreed with Transformers slightly more often than FP32, which says the differenc
 
 ## Related techniques
 
+- [INT8 KV cache with one scale per (position, head), chosen over NVFP4 by teacher KL](<../kv-cache/int8-per-token-head-kv-cache.md>)
 - [GDN decode with the head's 128x128 state in registers, gated norm fused](<./gdn-decode-register-resident-state.md>)
 - [Zero-smem, zero-barrier GDN decode with transposed state and streaming stores](<./gdn-decode-transposed-zero-barrier.md>)
 - [ReplaySSM: read-only recurrent state during verify, replay accepted tokens](<./replay-ssm-verify-rollback.md>)

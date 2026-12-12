@@ -10,6 +10,7 @@ summary: In a sparse-attention block scorer that runs for the 1-4 queries of a d
   products with a 6-shuffle scatter instead of 20 shuffles, removing the per-row shared-memory and
   shuffle issue while staying bitwise identical to the old kernel.
 hardware:
+  - "RTX 3090 (sm_86)"
   - RTX 2080 Ti (sm_75)
   - RTX 3060 (sm_86)
   - RTX A4000 (sm_86)
@@ -24,6 +25,7 @@ model_features:
   - top-k 2048
   - speculative verify window of up to 4 rows
 models:
+  - "Qwen4-35B-A3B"
   - Qwen3.8-Flash-Next
 bottleneck: latency/launch
 related:
@@ -34,6 +36,10 @@ related:
   - query-in-registers-mma-fragments
   - deterministic-fixed-order-reductions
 projects:
+  - project: q4x
+    status: default
+    date: 2026-12-11
+    result: "The one-to-three-query path uses one warp per pooled key. The whole single-token attention phase moved from 1.42 to 1.32 ms alongside a split-KV change."
   - project: other:strata
     status: default
     date: unknown
@@ -113,6 +119,18 @@ reference radix: a fresh 500K-token prompt read 716 -> 962 tok/s on an R9700 (1,
 which has no WMMA, an FP32 tiled scorer (`STRATA_SELECT_SIMT=1`, +7.4% at 128K; a contributor's `=2` variant is the
 gfx103x default, -1.35% / -6.53% prompt time at 31K / 119K) is not bitwise the warp kernel (KL 0.0220 against a
 double-precision reference).
+
+### One warp per pooled Qwen4 key
+
+For one to three query rows, q4x assigns four warps per CUDA block and gives each warp one
+128-channel FP16 key at a time. Each lane keeps four FP32 components from each of four query heads
+in registers across the key loop. Load four adjacent half values per lane, spanning 256 contiguous
+bytes per warp. Use those four values in all four dot products. Reduce each dot product within the warp
+before applying ReLU, then sum the four scores and scale by the inverse square root of 128.
+
+This mapping needs no shared staging or block-wide barrier. At four or more queries the implementation
+switches to a tiled tensor-core scorer that reuses keys across rows. The single-token phase measurement
+on two RTX 3090s includes a pipelined attention kernel, so it does not isolate the scorer's savings.
 
 ## Tradeoffs and pitfalls
 

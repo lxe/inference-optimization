@@ -5,9 +5,7 @@ category: quant-calibration
 secondary_categories:
   - moe
   - quant-weights
-summary: Collect a Hessian per routed expert, then blend each one toward the layer's pooled Hessian
-  in proportion to how few tokens it saw (empirical-Bayes pseudo-counts, alpha = 32 in q4x), so
-  rarely routed experts get a well-conditioned curvature instead of a rank-deficient one.
+summary: "Blend each expert's empirical Hessian with a layer average weighted by a pseudo-count. Tune that count alongside damping on held-out activations, especially when routing yields about as many samples as input dimensions."
 hardware:
   - RTX 3090 (sm_86)
 hardware_features: []
@@ -27,6 +25,10 @@ related:
   - exl3-qtip-trellis-quant
   - held-out-calibration-transfer-diagnostics
 projects:
+  - project: q4x
+    status: default
+    date: 2026-12-11
+    result: "At 5.20 bpw and 24.51 GB, increasing the pseudo-count and damping together lowered Prose+Long KL from 0.02064 to 0.01892. Top-1 agreement fell from 95.79% to 95.52%."
   - project: q4x
     status: default
     date: 2026-12-03
@@ -65,13 +67,13 @@ q4x's form (`load_layer_hessians` in `quant/quantize_trellis.py`) is an empirica
 pseudo-tokens of prior:
 
 ```
-H_eff[e] = (H_sum[e] + alpha * H_shared_mean) / (count[e] + alpha)      # alpha_shrink = 32
+H_eff[e] = (H_sum[e] + alpha * H_shared_mean) / (count[e] + alpha)      # alpha_shrink = 32 (v1) or 256 (v2)
 ```
 
 `H_sum[e]` is the unnormalized sum `sum x x^T` over tokens routed to expert e and `count[e]` their number;
 `H_shared_mean` is the pooled layer Hessian divided by its token count (`H1_shared / n_tokens` for gate_up,
 `H2_shared / total_hits` for down). The result is a mean covariance per expert. An expert with 0 tokens gets exactly
-the shared Hessian; one with 3,200 tokens is 99% its own. The same formula applies to `H1` (gate_up input, [2048,
+the shared Hessian; one with 3,200 tokens uses 99% local data at alpha 32 and 92.6% at alpha 256. The same formula applies to `H1` (gate_up input, [2048,
 2048]) and `H2` (down input, [512, 512]).
 
 Collection (`quant/calibrate.py`) streams 65,536 tokens through Qwen4-35B-A3B one layer at a time on GPU0 (under 10 GB
@@ -96,11 +98,32 @@ already heavily damped, since damping is itself a shrinkage toward a scaled iden
 | q4x (Qwen4-35B-A3B, 2026-12-03) | per-expert with alpha = 32 vs one layer-shared Hessian, L09 gate_up | H-weighted proxy error 0.000138 vs 0.000345 (2.50x lower) |
 | dsx (DeepSeek-V4.1, 2026-10-20) | `--h-shrink` 0.05 and 0.2 on layers 0-5 vs v4b, held-out error | under 1% gain; option dropped |
 
-The q4x comparison is against a shared Hessian, not against unshrunk per-expert Hessians, and it is a proxy error, not
+The December 3 q4x comparison is against a shared Hessian, not against unshrunk per-expert Hessians, and it is a proxy error, not
 an end-to-end KL; it shows that per-expert curvature matters, not how much the shrinkage itself adds. The dsx agent
 concluded that GPTQ's damping (damp 1.0) already handled the thin Hessians. dsx's later finding that its GPTQ experts
 lost 1.2-1.7x accuracy from calibration to general text suggests the real issue was overfitting starved Hessians,
 which damping, coverage and avoiding error feedback addressed more than blending did.
+
+### Joint shrinkage and damping sweep on Qwen4
+
+At 65,536 tokens and eight routes among 256 experts, an expert receives 2,048 hits on average.
+That equals the gate/up input dimension. With this many hits the pooled layer contributes 1.54% at
+`alpha = 32` and 11.11% at `alpha = 256`. Sweep this pseudo-count alongside diagonal damping, then
+evaluate on unseen activations. The two controls address different errors in the covariance estimate.
+
+q4x increased `(alpha_shrink, sigma_reg)` from `(32, 0.025)` to `(256, 0.5)`. Held-out gate/up error
+fell from 0.000541 to 0.000457 at layer 5 and from 0.001168 to 0.000956 at layer 20. Both parameters
+changed together, so this comparison cannot attribute the improvement to either one alone.
+
+| Checkpoint | Weight size | Prose+Long KL | Prose+Long top-1 | Six-sequence KL |
+|---|---:|---:|---:|---:|
+| 5.20 bpw, original | 24.51 GB | 0.02064 | 95.79% | 0.12854 |
+| 5.20 bpw, revised | 24.51 GB | 0.01892 | 95.52% | 0.12779 |
+| 6.00 bpw, revised | 27.73 GB | 0.02018 | 95.79% | 0.13280 |
+
+The full-model check used INT8 KV, FP32 recurrent state and 7,418 scored positions. Prose+Long
+combines factual recall and the long sparse-attention sequence. The 6-bit run recovered some top-1
+agreement at an extra 3.22 GB. The revised 5.20 bpw checkpoint had the lowest KL of the three.
 
 ## Tradeoffs and pitfalls
 

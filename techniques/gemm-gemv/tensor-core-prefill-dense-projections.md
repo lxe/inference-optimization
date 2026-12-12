@@ -24,6 +24,7 @@ model_features:
   - hyper-connections
   - W4A16 dense model
 models:
+  - "Qwen4-35B-A3B"
   - Qwen3.8-Flash-Next
   - Qwen3.8-27B (W4A16 AutoRound)
 bottleneck: compute
@@ -41,6 +42,10 @@ related:
   - prefill-gemm-power-throttling
   - q8-0-planar-dp4a-gemv
 projects:
+  - project: q4x
+    status: rejected
+    date: 2026-12-11
+    result: "Direct IMMA on Q8 weights and block-quantized activations stayed off by default. The 2,048-token evaluation added about 0.0088 KL with no net first-token benefit at the tested power setting."
   - project: qfnx
     status: default
     date: 2026-12-08
@@ -134,6 +139,18 @@ The qfnx speedup numbers belong to a whole round of prefill changes (snap-prefil
 tensor-core Q8_0 projections, a 2-wave GDN chunk scan tuned for the 3090's 82 SMs, a 2.9x faster QSA sparse-attention
 prefill and a fused hyper-connection norm + down projection. Only the 20% -> 4% share is attributed to the projection
 routing alone.
+
+### Negative result for direct Q8 prefill on SM86
+
+The q4x alternative to dequantizing weights before FP16 cuBLAS uses 64 × 64 output tiles, four warps
+and double-buffered asynchronous copies. Each integer dot product covers 32 channels. Multiply the
+integer accumulator by both block scales before accumulating into FP32. Reuse the input staging area
+for a padded output transpose.
+
+On two RTX 3090s at the reported 350 W setting, avoiding the temporary weight matrix did not improve
+time to first token. Mean KL increased by about 0.0088 with 2,048-row evaluation chunks. Include the
+activation quantization and epilogue in the timing and test the new activation rounding against a teacher
+before switching kernels. The path remains available for experiments.
 
 ## Tradeoffs and pitfalls
 

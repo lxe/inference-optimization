@@ -20,6 +20,7 @@ model_features:
   - 248K vocab
   - model-card presence_penalty 1.5 for Qwen Instruct sampling
 models:
+  - "Qwen4-35B-A3B"
   - Qwen3.5 0.8B-9B
   - Qwen3.8-27B
   - Qwen3.8-Flash-Next
@@ -32,6 +33,10 @@ related:
   - screened-lm-head-exact-argmax
   - gpu-sampling-ids-only-readback
 projects:
+  - project: q4x
+    status: opt-in
+    date: 2026-12-11
+    result: "For explicit presence penalties the fast verification path transfers 64 scores and IDs per row, or 3 KiB for six rows. Shortlist equivalence to full logits is conditional."
   - project: pocket-engine
     status: default
     date: 2026-10-12
@@ -103,10 +108,24 @@ on one CPU core is not, especially when speculation multiplies the rows per step
 | qfnx | Qwen3.8-Flash-Next on 2x RTX 3090 + 12700K, live, official Instruct sampling (T 0.7, top_p 0.80, top_k 20, presence_penalty 1.5) | 89.0 -> 170.4 tok/s (Thinking-mode sampling ran 137.6 tok/s in the same check) |
 | pocket-engine | RTX 5090, Qwen3.5 9B Q4_K_M | log-probabilities cost 2-4% throughput; penalties unmeasured |
 
+### Causal presence penalties on a verification shortlist
+
+For each verified row q4x reads 64 FP32 scores and 64 integer IDs from the captured output head.
+Subtract the requested penalty once per candidate if it appeared in the committed output or in the
+draft prefix visible to that row. Do this before sorting again, temperature scaling and top-p truncation.
+A later proposed token cannot affect an earlier row. The reasoning-off default changed from 1.5 to zero,
+so exercise the path with an explicit nonzero penalty.
+
+The transfer is small, but shortlist membership was decided before penalties. If the 64th and 65th
+scores are close, penalizing a retained ID can promote an omitted one. A negative penalty can also
+promote an omitted seen token. Test against full logits at the cutoff. For exact top-k, fall back
+when a bound on omitted adjusted scores can reach the retained cutoff. This is a correctness guard
+to consider, not a measured guarantee of the shortlist.
+
 ## Tradeoffs and pitfalls
 
 - **Benchmark with the model card's sampling.** Greedy benchmarks hid qfnx's penalty cost entirely; Qwen's Instruct
-  card prescribes presence_penalty 1.5. In q4x the same default (1.5 for reasoning-off requests) silently pushed
+  card prescribes presence_penalty 1.5. In the earlier q4x path the same default (1.5 for reasoning-off requests) silently pushed
   requests off the fast screened lm_head path onto an 8 MB logits copy ([screened-lm-head-exact-argmax](<./screened-lm-head-exact-argmax.md>)).
 - **Order of operations differs between engines.** pocket-engine applies repetition first, then the additive term;
   qfnx subtracts presence first, then applies repetition. The results differ for seen tokens; pick one and match the

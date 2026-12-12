@@ -30,6 +30,8 @@ models:
   - Qwen3.8-Flash-Next
 bottleneck: memory bandwidth
 related:
+  - "attention-kv-pipeline-stage-tuning"
+  - "separate-k-v-stage-barriers"
   - split-kv-flash-decoding
   - split-kv-multi-query-verify-attention
   - split-kv-split-count-policy
@@ -40,6 +42,10 @@ related:
   - latent-sparse-attention-clustered-buckets
   - native-vision-tower-mrope
 projects:
+  - project: q4x
+    status: default
+    date: 2026-12-11
+    result: "At 16K context the INT8 sparse attention profile showed 138.2 to 121.5 ms per 2,048-row prefill chunk across the optimization pass."
   - project: q4x
     status: default
     date: 2026-12-03
@@ -146,6 +152,23 @@ split-KV layout matters on a 3090 because a single token with 2 KV heads would o
 | qfnx | hc+qsa 1.74 ms of 14.23 ms decode T=1; 2.69 ms of 27.31 ms verify T=5 | the test machine (2x 3090), first real step profile |
 | qfnx | NVFP4 KV on random data 15% relative error vs unquantized f32 layer output (FP16 KV 4.5e-4) | flagged to re-measure on real activations before making NVFP4 default |
 
+### Three barriers per quantized attention tile
+
+On SM86, four warps share a 16-row tile across eight query heads. Pad each 256-element FP16 row
+to 264 elements in shared memory. An INT8 warp load uses eight bytes per lane for a contiguous 256-byte row.
+Keep the packed keys, values and their scales in registers until the corresponding shared tile is free.
+
+1. Unpack K and synchronize. This also ensures the previous tile's readers have finished with V.
+2. Unpack V, issue register loads for the next tile and compute query-key scores. Synchronize before
+   the softmax reads the scores.
+3. Update online softmax and publish the probabilities. Synchronize before multiplying by V.
+   The next iteration can overwrite K while the last warps finish reading V.
+
+The q4x profile on two RTX 3090s compared 16K prefill chunks across a build that also changed the
+indexer and recurrent state. The attention times above measure the phase, not an isolated barrier cost.
+Use zero-filled loads and mask invalid scores on the last tile. Check synchronization again when
+changing the order of the two unpacks.
+
 ## Tradeoffs and pitfalls
 
 - HF's reference uses `torch.topk`, whose tie order is unspecified. An engine that wants run-to-run determinism has
@@ -173,6 +196,8 @@ split-KV layout matters on a 3090 because a single token with 2 KV heads would o
 
 ## Related techniques
 
+- [KV copy pipeline depth and issue order in attention kernels](<../attention-kernels/attention-kv-pipeline-stage-tuning.md>)
+- [Separate K and V readiness barriers per stage](<../attention-kernels/separate-k-v-stage-barriers.md>)
 - [Split-KV (flash-decoding) decode attention](<../attention-kernels/split-kv-flash-decoding.md>)
 - [Split-KV tensor-core attention for multi-query speculative verify](<../attention-kernels/split-kv-multi-query-verify-attention.md>)
 - [Split count and rows-per-block sizing for split-KV attention](<../attention-kernels/split-kv-split-count-policy.md>)

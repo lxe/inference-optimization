@@ -29,6 +29,7 @@ model_features:
   - replicated residual state across GPUs
   - greedy serving path at temperature 0 with top_p 1
 models:
+  - "Qwen4-35B-A3B"
   - DeepSeek-V4.1-Flash-1017
   - Qwen3.5 0.8B-9B
   - Qwen3.8-27B
@@ -36,6 +37,7 @@ models:
   - unknown
 bottleneck: quality
 related:
+  - "hyper-connection-fusion"
   - batch-invariant-gemm-numerics
   - in-gemm-last-cta-split-k-reduce
   - head-parallel-attention-mode
@@ -45,6 +47,10 @@ related:
   - explicit-fma-chains-rounding-match
   - teacher-forced-ab-decode-timing
 projects:
+  - project: q4x
+    status: default
+    date: 2026-12-11
+    result: "With 16-token chunks, teacher KL ranged from 0.1483 to 0.1672 before fixed-order reduction. Repeated runs at the same width then agreed."
   - project: pocket-engine
     status: default
     date: 2026-10-12
@@ -200,6 +206,18 @@ requests 41 hashes were unique, so the within-trajectory estimate rests on 8 rep
 paired sample. The size of the effect is what matters: a 17.28% span between trajectories is larger than most
 patches this corpus records, and a process-level A/A would have attributed it to noise.
 
+### Split-K errors amplified by expert routing
+
+In q4x, eight thread blocks accumulated low-rank activations and injection logits with floating-point
+atomics. Small differences in these sums could change a top-eight routing decision downstream. Instead,
+give each split a separate destination and let the up-projection mixer add slots 0 through 7 in order.
+Each producer overwrites its slot, eliminating the old accumulator clear.
+
+On two RTX 3090s with NVFP4 KV and the original 5.20 bpw model, two runs at each fixed width agreed.
+Mean teacher KL was 0.151289 at width 1, 0.152820 at width 8 with Q8 exchange and 0.145879 at width
+2,048. Treat repeatability within a path and agreement between paths as separate tests. Check the selected
+expert IDs near ties before blaming the weight format.
+
 ## Tradeoffs and pitfalls
 
 - Deterministic is not the same as batch-invariant. qfnx's deterministic split-K is bit-identical run to run but
@@ -257,6 +275,7 @@ patches this corpus records, and a process-level A/A would have attributed it to
 
 ## Related techniques
 
+- [Hyper-connection (HC) mix and combine fusion](<../model-specific/hyper-connection-fusion.md>)
 - [Batch-invariant GEMM numerics (fixed shapes, pinned algorithms)](<./batch-invariant-gemm-numerics.md>)
 - [In-GEMM split-K reduce by the last-arriving CTA with a self-resetting counter](<../gemm-gemv/in-gemm-last-cta-split-k-reduce.md>)
 - [Head-parallel mode: every GPU runs every session with a slice of attention heads](<../multi-gpu/head-parallel-attention-mode.md>)

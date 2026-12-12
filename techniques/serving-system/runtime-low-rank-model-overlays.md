@@ -1,14 +1,11 @@
 ---
 id: runtime-low-rank-model-overlays
-name: "Runtime model-variant overlays: low-rank writer projections or lm_head-only swaps"
+name: Runtime writer, output head and attention overlays
 category: serving-system
 secondary_categories:
   - model-specific
   - launch-fusion
-summary: Serve fine-tune and abliteration variants from one resident backbone by extracting the
-  variant's actual difference as either a swapped lm_head or an exact rank-k projection on
-  residual-stream writer outputs (y <- y - s B(B^T y)), selectable per request with no reload and no
-  CUDA graph recapture.
+summary: "Serve several variants over one resident backbone. Match the representation to the weight changes, then key CUDA graphs by the active projections and prefix caches by the components that change hidden state."
 hardware:
   - "RTX 3090 (sm_86) x2: GPU0 PCIe 4.0 x16, GPU1 PCIe 3.0 x4 via PCH, no NVLink/P2P"
 hardware_features:
@@ -21,6 +18,7 @@ model_features:
   - untied lm_head
   - large vocab (248, 320)
 models:
+  - "ukisai/Swift-Qwen4-35B-A3B"
   - Qwen4-35B-A3B
   - Gryphe/Qwen4-35B-A3B-StyleTune
   - AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF
@@ -40,6 +38,10 @@ related:
   - looped-recurrent-depth-inference
   - speculative-state-in-prefix-cache
 projects:
+  - project: q4x
+    status: opt-in
+    date: 2026-12-11
+    result: "Swift uses 130 resident Q8_0 attention replacements (1.36 GB) over a shared 24.51 GB backbone. All 130 matched the corresponding packed tensors in the separate Swift build."
   - project: q4x
     status: opt-in
     date: 2026-12-06
@@ -67,6 +69,7 @@ lineage:
     - the project team / q4x and q38x agent sessions
   confidence: high
   source_urls:
+    - https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B
     - https://arxiv.org/abs/2406.11717
     - https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF
     - https://huggingface.co/Gryphe/Qwen4-35B-A3B-StyleTune
@@ -81,7 +84,7 @@ Community variants of a model (style fine-tunes, "uncensored"/abliterated edits)
 checkpoints: 31-33 GB GGUFs or a 113 GB BF16 model each. On a 2x3090 box that already uses almost all of GPU0 for the
 backbone, KV cache and drafter, serving a second variant means unloading the first.
 
-Most such variants change very little. q4x measured what each one actually changes and found two cheap shapes:
+Most such variants change very little. q4x measured what each one actually changes and initially found two compact representations:
 
 1. **lm_head-only.** Gryphe's StyleTune trained only `lm_head.weight`. Download just that tensor, keep both heads
    resident and pick one per request.
@@ -90,8 +93,7 @@ Most such variants change very little. q4x measured what each one actually chang
    y <- y - s U (U^T y) on the writer's output, using a few KB to a few MB, instead of loading new weights.
 
 Variants are exposed as virtual model ids (for example `Qwen4-35B-A3B+styletune+uncensored`) or a per-request
-`overlays` field, and each combination gets its own prefix-cache fingerprint. Switching costs no reload and no CUDA
-graph recapture.
+`overlays` field, and each combination gets its own prefix-cache fingerprint. After warming the relevant graph buckets, switching needs no weight reload.
 
 ## How it works
 
@@ -166,6 +168,24 @@ q38x, Qwen3.8-27B on 2x3090 (230 W cap): the head overlay runs at the same decod
 Twin-Turbo backbone shifts logits by KL 0.082 against Twin-Turbo. The alternative, a full `.q38x` hot swap from RAM or
 NVMe, takes about 5-6 s.
 
+### Attention-only replacement with independent graph and cache keys
+
+The Swift Qwen4 checkpoint changed dense attention projections while leaving the routed experts
+unchanged. Compare source tensors before quantization. Different calibration runs can change packed
+expert bytes even when the original expert weights agree.
+
+Pack three projections for each of 30 linear-attention layers (combined QKV, gate Z and output) and
+four for each of ten sparse layers (Q, K, V and output). Store the 130 replacements in Q8_0 alongside
+the base model. Key the target graph by attention variant and output head so replay uses the right
+weight pointers. Invalidate any pending prelaunch on a switch. Partition the prefix cache by attention
+variant because these projections change both KV and recurrent state.
+
+q4x measured 1.36 GB for the replacement file versus 24.51 GB for a full quantized checkpoint.
+All 130 tensors matched the standalone Swift build byte for byte. Applying the overlay to that same
+Swift build preserved its evaluation metrics. A separate base → Swift → base → Swift test reproduced
+each variant's own output. These checks do not establish identical outputs between a separately
+calibrated Swift checkpoint and the base checkpoint with replacements.
+
 ## Tradeoffs and pitfalls
 
 - **Exact only for projection-type edits.** A general LoRA is not a projection and needs real low-rank matmuls on
@@ -191,6 +211,7 @@ NVMe, takes about 5-6 s.
 
 ## References
 
+- [ukisai/Swift-Qwen4-35B-A3B](<https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B>)
 - [Refusal in Language Models Is Mediated by a Single Direction](<https://arxiv.org/abs/2406.11717>)
 - [AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](<https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF>)
 - [Gryphe/Qwen4-35B-A3B-StyleTune](<https://huggingface.co/Gryphe/Qwen4-35B-A3B-StyleTune>)

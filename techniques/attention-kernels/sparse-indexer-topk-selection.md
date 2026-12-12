@@ -29,6 +29,7 @@ models:
   - Qwen4-35B-A3B
 bottleneck: latency/launch
 related:
+  - "deterministic-fixed-order-reductions"
   - sparse-indexer-tensor-core-scoring
   - indexer-block-scorer-queries-in-registers
   - sparse-indexer-reuse-across-draft-steps
@@ -39,6 +40,10 @@ related:
   - split-kv-multi-query-verify-attention
   - split-kv-flash-decoding
 projects:
+  - project: q4x
+    status: default
+    date: 2026-12-11
+    result: "The top-512 QSA indexer now resolves equal scores by block position with ballot scans. The change has no isolated timing."
   - project: dsx
     status: default
     date: 2026-10-18
@@ -157,6 +162,17 @@ A proposed follow-up was left undone: later layers could top-k only the kept pos
 full row, in one launch of about 8 us at any context length. It needs a different mask format and a special case
 to match where `model.rs` places its -1 entries when fewer than 512 kept positions have finite scores.
 
+### Separate membership at the cutoff from output ordering
+
+A sorted output list can still contain different blocks on repeated calls. If equal scores race to
+claim the last slots, sorting only stabilizes the winners' order. In q4x, count entries strictly above the
+radix threshold, then give the remaining slots to ties in increasing block order. Rank the equal lanes
+with a warp ballot and population count, add the counts of earlier warps and carry the total across tiles.
+Use a second scan to compact all selected blocks. The histogram can still use integer atomics.
+
+Test with more equal scores than remaining slots, including ties across a warp and a tile boundary.
+Compare the selected IDs and expanded token positions against a stable CPU reference.
+
 ## Tradeoffs and pitfalls
 
 - **Ties must be broken deterministically.** dsx's tests fail if the tie-break is wrong, and dsx breaks ties by
@@ -184,6 +200,7 @@ to match where `model.rs` places its -1 entries when fewer than 512 kept positio
 
 ## Related techniques
 
+- [Deterministic fixed-order reductions instead of float atomics](<../numerics/deterministic-fixed-order-reductions.md>)
 - [Sparse-attention indexer scoring on tensor cores](<./sparse-indexer-tensor-core-scoring.md>)
 - [Indexer block scorer with verify-window queries held in registers](<./indexer-block-scorer-queries-in-registers.md>)
 - [Reuse sparse-attention indexer selections across MTP draft steps](<./sparse-indexer-reuse-across-draft-steps.md>)

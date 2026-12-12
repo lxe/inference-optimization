@@ -41,6 +41,10 @@ related:
   - qwen-sparse-attention-qsa
   - cuda-graphs-per-verify-width
 projects:
+  - project: q4x
+    status: default
+    date: 2026-12-11
+    result: "On Qwen4 v1, switching NVFP4 KV to INT8 lowered six-sequence teacher KL from 0.15757 to 0.12892. A 4K MTP run rose from 439.3 to 455.8 tokens/s."
   - project: qfnx
     status: default
     date: 2026-12-08
@@ -127,6 +131,17 @@ route that keeps both the smaller cache and full graphs.
 
 The HyperQwen gain is the kernel and the CUDA-graph mode together: fp8 on FlashInfer ran piecewise graphs with
 speculation, the kernel arm full graphs, and the kernel arm was not run forced to piecewise.
+
+### Cache precision and speculative acceptance
+
+A two-RTX 3090 comparison with 5.20 bpw weights and Q8 hyper-connections measured Prose+Long
+KL of 0.02355 with NVFP4 and 0.02093 with INT8. At a 4K prompt, the run also advanced 5.31 rather
+than 5.05 tokens per speculative step. Increasing the cache precision can therefore change how much
+useful work each verification pass does. Record accepted length alongside decode throughput.
+
+Only ten of the forty backbone layers use sparse KV attention. The other thirty use recurrent
+state, so budget the extra cache bytes by attention-layer count. Repeat at the target context length
+before trading away the capacity advantage of four-bit storage.
 
 ## Tradeoffs and pitfalls
 

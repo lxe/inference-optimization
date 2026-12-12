@@ -37,7 +37,7 @@ projects:
 lineage:
   origin: Original to q4x (Stage-B profiling pass with Q4X_PROFILE); no external source cited
   credit:
-    - the project team + q4x agents (Antigravity session deeb3335)
+    - q4x contributors
   confidence: high
   source_urls: []
 ---

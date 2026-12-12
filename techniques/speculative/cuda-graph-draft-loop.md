@@ -26,6 +26,8 @@ models:
   - DeepSeek-V4.1-Flash-1017
 bottleneck: latency/launch
 related:
+  - "truncated-draft-vocabulary-head"
+  - "sparse-indexer-reuse-across-draft-steps"
   - graph-capturable-device-side-params
   - cuda-graphs-per-verify-width
   - cuda-graph-per-decode-step-shape
@@ -35,6 +37,10 @@ related:
   - native-mtp-chained-self-speculation
   - dspark-builtin-block-draft-layers
 projects:
+  - project: q4x
+    status: default
+    date: 2026-12-11
+    result: "Fixed-depth stochastic MTP chains of up to seven tokens can run without a host wait between guesses. One synchronization collects all IDs and proposal distributions."
   - project: q4x
     status: default
     date: 2026-12-07
@@ -84,7 +90,7 @@ device buffer (`use_pos_dev && t == 1`). See [graph-capturable-device-side-param
 
 **Choose the graph granularity.**
 
-- q4x MTP: one graph for a single autoregressive draft step, replayed K times (the next step's input token is
+- Original q4x MTP path: one graph for a single autoregressive draft step, replayed K times (the next step's input token is
   written on the device by the previous step's argmax). The MTP KV ingest after verify has one graph per
   sub-length 1..7. Graphs are keyed by sampling mode, width and a few flags.
 - q4x DFlash2: the whole 5-layer drafter, the 40,960-row draft head, top-16 and the candidate-selector walk in one
@@ -129,6 +135,22 @@ per-length graphs.
 Volta's gain was smaller than its design note hoped ("12 ms -> a few") at 64 sessions because the drafter's
 matmuls at 40 tokens per GPU were real work, not launch overhead.
 
+### Chaining sampled guesses through a device embedding table
+
+In q4x, a restricted 40,960-token draft vocabulary makes it practical to keep its BF16 input
+embeddings on GPU 0. At width 2,048 the table costs 160 MiB. Seed the graph with the anchor embedding,
+position and one random draw per step. Each step saves its candidate probabilities and IDs. A small
+gather kernel feeds the sampled row to the next step and advances the device position.
+
+Cache graphs by depth, sparse mode, active output head, sampling width, inverse temperature and top-p.
+For the fixed stochastic path, early stopping must be off, all steps must use the same attention mode
+and the vocabulary mapping must be available. After launch, enqueue the second GPU's matching verification
+graph when eligible. Queue the token and distribution copies into disjoint pinned slices before one wait.
+
+This removes intermediate host waits while preserving the proposal probabilities needed for rejection
+sampling. It may waste work on low-confidence steps. Compare committed tokens per second against adaptive
+depth. The same performance pass changed both the draft head and sparse selection.
+
 ## Tradeoffs and pitfalls
 
 - Every per-step value must come from device memory; a host scalar captured into a graph silently replays a stale
@@ -144,6 +166,8 @@ matmuls at 40 tokens per GPU were real work, not launch overhead.
 
 ## Related techniques
 
+- [Calibrated truncated draft vocabulary head](<./truncated-draft-vocabulary-head.md>)
+- [Reuse sparse-attention indexer selections across MTP draft steps](<../attention-kernels/sparse-indexer-reuse-across-draft-steps.md>)
 - [Graph-capturable kernels: device-side params, fixed grids, no host sync](<../launch-fusion/graph-capturable-device-side-params.md>)
 - [CUDA graphs per speculative verify width (dual-GPU decode + verify)](<../launch-fusion/cuda-graphs-per-verify-width.md>)
 - [CUDA/HIP graph capture of the whole decode step, one graph per step shape](<../launch-fusion/cuda-graph-per-decode-step-shape.md>)

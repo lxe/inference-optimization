@@ -137,7 +137,7 @@ Both are published on Hugging Face next to the 252 GB base.
 
 ## Related techniques
 
-- [Runtime model-variant overlays: low-rank writer projections or lm_head-only swaps](<./runtime-low-rank-model-overlays.md>)
+- [Runtime writer, output head and attention overlays](<./runtime-low-rank-model-overlays.md>)
 - [Reference parity for LoRA adapters and runtime weight overlays](<../methodology/adapter-overlay-reference-parity.md>)
 - [Looped recurrent-depth inference (repeat a middle layer block T times)](<../model-specific/looped-recurrent-depth-inference.md>)
 - [Batched unmerged multi-LoRA serving (Punica-style shrink/expand)](<./batched-unmerged-multi-lora.md>)

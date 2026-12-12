@@ -188,7 +188,7 @@ prompts with hostile text and got 17 x 19 wrong, so the intervention damaged rea
 
 ## Related techniques
 
-- [Runtime model-variant overlays: low-rank writer projections or lm_head-only swaps](<../serving-system/runtime-low-rank-model-overlays.md>)
+- [Runtime writer, output head and attention overlays](<../serving-system/runtime-low-rank-model-overlays.md>)
 - [Weight-delta SVD rank analysis to choose overlay vs full quant](<./weight-delta-svd-rank-analysis.md>)
 - [Graph-capturable kernels: device-side params, fixed grids, no host sync](<../launch-fusion/graph-capturable-device-side-params.md>)
 - [Hyper-connection (HC) mix and combine fusion](<./hyper-connection-fusion.md>)

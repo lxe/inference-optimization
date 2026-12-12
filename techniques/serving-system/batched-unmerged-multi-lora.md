@@ -212,7 +212,7 @@ percentages.
 - [Per-request least-loaded pool routing with adapter affinity, per-node in-flight caps, a priority router queue, 429 Retry-After and queue-depth scale-out](<./least-loaded-pool-routing-adapter-affinity.md>)
 - [Reference parity for LoRA adapters and runtime weight overlays](<../methodology/adapter-overlay-reference-parity.md>)
 - [Side-stream graph branches for independent decode work](<../launch-fusion/side-stream-graph-branches.md>)
-- [Runtime model-variant overlays: low-rank writer projections or lm_head-only swaps](<./runtime-low-rank-model-overlays.md>)
+- [Runtime writer, output head and attention overlays](<./runtime-low-rank-model-overlays.md>)
 - [GPU memory snapshots of a warmed, sleeping vLLM (Modal) with priming and shared per-base apps](<./gpu-memory-snapshot-restore.md>)
 
 <!-- END GENERATED REFERENCES -->
