@@ -150,7 +150,7 @@ and Mistral-7B-Instruct-v0.2.
 ## References
 
 - [KIVI: A Tuning-Free Asymmetric 2bit Quantization for KV Cache](<https://arxiv.org/abs/2402.02750>)
-- [github.com/jy-yuan/kivi](<https://github.com/jy-yuan/KIVI>)
+- [jy-yuan/KIVI](<https://github.com/jy-yuan/KIVI>)
 
 ## Related techniques
 
