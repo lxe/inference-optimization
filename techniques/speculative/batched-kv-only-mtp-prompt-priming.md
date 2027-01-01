@@ -8,6 +8,7 @@ secondary_categories:
 summary: Prime a model-attached MTP target over prompt chunks with KV-only work on historical rows and compute the draft predictor only on the final row; batch bounded historical rows through shared normalization/MTP-KV writes, cutting 4K first-token latency from 6.021 to 5.094 s after the earlier full-predictor-to-KV-only drop of 22.304 -> 6.021 s, while preserving exact MTP KV/cursor, IDs and acceptance.
 hardware:
   - Radeon 8060S / Strix Halo (gfx1151)
+  - Radeon Pro W7900 (gfx1100)
 hardware_features:
   - target-hidden chunk sink and bounded bulk workspace
   - device KV cache writes without full draft prediction on historical chunks
@@ -17,6 +18,7 @@ model_features:
   - hybrid GDN + full-attention prompt priming
 models:
   - Qwen3.6-35B-A3B PARO
+  - Qwen4-35B-A3B UD-Q4_K_XL and UD-IQ3_XXS with Q8_0 MTP
 bottleneck: compute
 related:
   - reusable-target-verify-graph-device-accept-commit
@@ -34,12 +36,20 @@ projects:
     status: default
     date: 2026-10-24
     result: "KV-only historical priming stops after cache writes and computes the full predictor only on the final row; paired measurements confirm lower prompt latency with flat decode, and 11-length oracle plus 294 category/heldout/control calls preserve KV/state/IDs/acceptance"
+  - project: hipengine
+    status: default
+    date: 2027-01-01
+    result: >-
+      W7900 Qwen4-35B, 512-token prompts: batching the head's Q8_0 key and value rows cut
+      median first-token time from 160.33 to 135.32 ms on Q4_K_XL and 184.85 to 158.16 ms
+      on IQ3_XXS. All output hashes matched.
 lineage:
   origin: Implemented in hipEngine's shared speculative prompt-priming path and PARO adapter; historical prompt chunks feed the target hidden sink for KV/state priming only, while the final row performs the predictor step needed for drafting.
   credit:
     - shisa-ai/hipEngine contributors
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/dca28b609b3de3ae27612682649537a7902b02a4/benchmarks/experiments/2027-01-01-qwen4-q8-prime-pPAYrMjfdaSy.md
     - https://github.com/shisa-ai/hipEngine
     - https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/SHARED-SPECULATIVE-OPTIMIZATION.md
 ---
@@ -73,6 +83,10 @@ The comparison is within MTP prompt implementations, not MTP against AR; the 6.0
 
 ## Tradeoffs and pitfalls
 
+- **Count launches after specializing a kernel.** Qwen4's fixed-size Q8_0 decode kernel takes
+  one row, so each prompt row became its own launch on the W7900. hipEngine [kept it for the first row](https://github.com/shisa-ai/hipEngine/blob/dca28b609b3de3ae27612682649537a7902b02a4/benchmarks/experiments/2027-01-01-qwen4-q8-prime-pPAYrMjfdaSy.md)
+  and sent the rest through the general kernel at the same thread count. That gives
+  the same bits and cut key and value launches from 1,022 to 32.
 - **Only historical rows may be KV-only.** The final prompt row must compute the predictor; omitting it changes draft seed state. Target recurrent state is computed by target prefill, not by the MTP proposer.
 - **Bulk capacity is bounded.** Preflight the bulk workspace, clean up partial allocations and preserve the final predictor row; do not allocate unbounded per-request workspace.
 - **Do not reuse a cached wider scratch view blindly.** Repeated one-token prompts exposed stale full-attention scratch views when a wider view read K at an old offset; exact-row scratch rebinding is required for live KV/state/output agreement.
@@ -83,7 +97,7 @@ The comparison is within MTP prompt implementations, not MTP against AR; the 6.0
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/SHARED-SPECULATIVE-OPTIMIZATION.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/dca28b609b3de3ae27612682649537a7902b02a4/benchmarks/experiments/2027-01-01-qwen4-q8-prime-pPAYrMjfdaSy.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/SHARED-SPECULATIVE-OPTIMIZATION.md>)
 
 ## Related techniques
 

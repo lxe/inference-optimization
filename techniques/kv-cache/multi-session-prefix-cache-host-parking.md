@@ -11,6 +11,7 @@ summary: Keep several conversation lineages in a bounded pinned host arena with 
   and mutable state back to the GPU instead of re-prefilling; prefetching it before the next turn
   was priced in SGLang HiCache and rejected.
 hardware:
+  - Radeon RX 7900 XTX (gfx1100, 24 GB)
   - RTX 3090 (sm_86)
   - 2x RTX 4090 (contributor)
   - i7-12700K + 128 GB DDR4-3200
@@ -25,6 +26,7 @@ model_features:
   - stateful window ring + compressor carry + Engram history
   - Gated DeltaNet recurrent + conv state (hybrid models)
 models:
+  - Qwen4-35B-A3B UD-IQ3_XXS
   - DeepSeek-V4.1-Flash-1017
   - Qwen3.8-Flash-Next
   - Qwen3.8-27B
@@ -68,6 +70,12 @@ projects:
     status: rejected
     date: 2026-11-13
     result: bound 0 at all four loads (prefixes stayed GPU-resident), killed before build
+  - project: hipengine
+    status: default
+    date: 2026-12-27
+    result: >-
+      Qwen4 256K on a 24 GB card: saving prompt state to page-locked host memory when the
+      device is full made a 207K-token follow-up start in 0.7 s instead of 50 s.
 lineage:
   origin: "dsx's multi-session cache is outside contributor Sergey Ryabin's (GitHub metacoma) PR the
     project team/dsx#24, built on his PR #22 prompt-boundary checkpoints. q38x/q4x/qfnx ported the
@@ -82,10 +90,13 @@ lineage:
     - mw00 (Project Maya, comparable conversation slots)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/626a62ced6
     - https://docs.sglang.io/advanced_features/hicache_design.html
     - https://github.com/Niko1221/Strata
     - https://github.com/alesha-pro/qwen38-flashnext-strata-4x3090
     - https://github.com/mw00/project-maya
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-int8-kv-24gb-nT4pLPPTTkho.md
+    - https://github.com/shisa-ai/hipEngine/commit/f427af1a16
 ---
 
 ## What it does
@@ -173,6 +184,17 @@ serving team measured the bound first and found it was zero.
 
 ## Results
 
+On a full device, staging a snapshot on the GPU before copying it to the host can fail.
+[Direct host saves](https://github.com/shisa-ai/hipEngine/commit/f427af1a16) avoid that intermediate
+allocation. The Qwen4 follow-up timing measures time to start, not decode throughput.
+
+**Protect the source until transfer completes.** A stored prefix may own only the
+rows its parent lacks. Evicting its last child while allocating space can make the
+parent itself eligible for eviction during a restore. hipEngine [holds the entries](https://github.com/shisa-ai/hipEngine/commit/626a62ced6)
+being read or extended, switches ownership to the host only after a successful copy,
+and uses one release path even on device failure. Test eviction during the copy, not
+just successful round trips.
+
 Before PR #24, dsx's ideas list (Dev 2, 2026-10-20) ranked this item alongside two prefill side items: gathering
 Engram rows on the CPU at chunk start while layers 0..L run (Engram rows depend only on token ids; ~0.5 s at 3K,
 ~5%), and fusing dequant into the streamed-expert GEMM to avoid writing and re-reading 70 MB of f16 per expert
@@ -219,6 +241,7 @@ From the project's review of PR #24 (2026-11-01), all fixed before merge:
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/626a62ced6>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-int8-kv-24gb-nT4pLPPTTkho.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/commit/f427af1a16>)
 - [HiCache System Design and Optimization - SGLang Documentation](<https://docs.sglang.io/advanced_features/hicache_design.html>)
 - [Niko1221/Strata](<https://github.com/Niko1221/Strata>)
 - [alesha-pro/qwen38-flashnext-strata-4x3090](<https://github.com/alesha-pro/qwen38-flashnext-strata-4x3090>)

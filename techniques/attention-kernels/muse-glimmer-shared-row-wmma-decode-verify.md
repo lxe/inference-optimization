@@ -9,6 +9,7 @@ summary: "Share each key/value tile across 16 query heads and multiple verificat
   history at absolute 64-key boundaries so each row follows the same reduction order as single-token
   decode. Mask partially visible tiles per row."
 hardware:
+  - Radeon Pro W7900 (gfx1100)
   - Radeon 8060S (gfx1151, Strix Halo RDNA3.5 APU)
 hardware_features:
   - F16 WMMA (BF16 K/V converted to F16)
@@ -19,6 +20,7 @@ hardware_features:
   - 64 blocks per KV head round-robin (sticky adaptive fewer for short live ranges)
   - gated split combine
 models:
+  - Muse-Glimmer-1.5-30B UD-Q4_K_XL
   - Muse Glimmer
 model_features:
   - 16 query heads per KV head (32Q/2KV/D128)
@@ -39,6 +41,7 @@ related:
   - attention-output-gate-fused-epilogue
   - narrow-query-cluster-verify-attention
   - wmma-masked-v-zeroing-batch-invariance
+  - token-tree-verification
 projects:
   - project: hipengine
     status: default
@@ -48,6 +51,13 @@ projects:
       end-to-end coding prompt 256 greedy tokens, 126K: AR 9.14 -> 10.91 tok/s, DFlash 10.38 ->
       17.74 tok/s (235.9 -> 122.7 ms/cycle), IDs equal AR; 32K AR 11.13 -> 11.77 tok/s, DFlash
       15.82 -> 18.99 tok/s (139.4 -> 110.0 ms/cycle)"
+  - project: hipengine
+    status: default
+    date: 2026-12-30
+    result: >-
+      W7900 Glimmer 1.5, 42 INT8 verification requests: skipping empty key blocks cut total time from 45.210
+      to 44.579 s, and sharing committed key tiles across four tree rows cut it from 44.497
+      to 44.138 s. Outputs were unchanged.
 lineage:
   origin: Original to shisa-ai/hipEngine's Muse Glimmer gfx1151 attention work; it combines GQA
     head packing in the WMMA row dimension with absolute 64-key splits shared by AR decode and
@@ -56,10 +66,16 @@ lineage:
     - shisa-ai/hipEngine contributors
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-glimmer-long-tree-o3ssxzVm2pxv.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/model-cards/MODEL-MUSE-GLIMMER-1.5.md
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/attention/muse_glimmer_decode_attention.hip
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/KERNELS.md
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/LESSONS-LEARNED.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/kernels/hip_gfx1100/attention/muse_glimmer_decode_attention.hip
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/KERNELS.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/LESSONS-LEARNED.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-live-skip-OahGH29WIAxH.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-shared-private4-H1qr3198cU9t.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-prefixattn-RxKYJ2DiUIRz.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/docs/campaigns/GFX1100-GLIMMER-CITRI.md
 ---
 
 ## What it does
@@ -144,6 +160,29 @@ Production status: kept as the shared decode/verify attention kernel for Muse Gl
 isolated numbers are kernel-level; end-to-end gains depend on speculative acceptance length (the
 126K DFlash gain is much larger than AR because verify cost dominates).
 
+### Short histories and draft trees on a W7900
+
+Two later changes kept the absolute splits and the reduction order. Both were measured on
+Glimmer 1.5 with INT8 projections and 16-row draft trees, over 42 requests of 129 tokens.
+
+- **[Skip empty blocks](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-live-skip-OahGH29WIAxH.md).** A block returns before loading its query if
+  its first split starts after the last key. The merge must skip the same slots, because they
+  may hold results from an earlier request. Total time fell from 45.210 to 44.579 s, and from
+  45.154 to 44.624 s in reverse order. Prompts of 33–62 tokens gained most: [at least 80.89% of
+  their slots were empty](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/docs/campaigns/GFX1100-GLIMMER-CITRI.md#skip-empty-attention-blocks). There was no clear gain at 4,096 or 8,192 tokens.
+- **[Share the committed prefix across tree rows](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-shared-private4-H1qr3198cU9t.md).** Four rows
+  read each complete 16-key tile of common history once. From the first tile that contains a
+  branch, each row loads its own ancestors. Total time fell from 44.497 to 44.138 s, and from
+  44.467 to 44.149 s in reverse order.
+- **Tune sharing against grid size.** With at least 64 key splits, sharing across two rows
+  instead of four won [24 of 24 long requests](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-glimmer-long-tree-o3ssxzVm2pxv.md)
+  (3,072–8,192 prompt tokens, 513 outputs). Short requests showed no measurable gain.
+
+The attention changes preserved outputs and round counts within the INT8 path. Unlike the
+original gfx1151 comparison, this does not establish agreement with ordinary greedy decode.
+[Separate launches for the prefix and branches](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-prefixattn-RxKYJ2DiUIRz.md)
+took 58.397 s against 57.354.
+
 ## Tradeoffs and pitfalls
 
 - **Decode and verify must share the split geometry.** Tuning `split_keys` or the block count for
@@ -166,7 +205,7 @@ isolated numbers are kernel-level; end-to-end gains depend on speculative accept
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/attention/muse_glimmer_decode_attention.hip>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/docs/KERNELS.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/main/docs/LESSONS-LEARNED.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-glimmer-long-tree-o3ssxzVm2pxv.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/model-cards/MODEL-MUSE-GLIMMER-1.5.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/kernels/hip_gfx1100/attention/muse_glimmer_decode_attention.hip>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/KERNELS.md>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/LESSONS-LEARNED.md>), [Citation 7](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-live-skip-OahGH29WIAxH.md>), [Citation 8](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-shared-private4-H1qr3198cU9t.md>), [Citation 9](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-prefixattn-RxKYJ2DiUIRz.md>), [Citation 10](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/docs/campaigns/GFX1100-GLIMMER-CITRI.md>)
 
 ## Related techniques
 
@@ -179,5 +218,6 @@ isolated numbers are kernel-level; end-to-end gains depend on speculative accept
 - [Gated attention: sigmoid(gate) * O fused into every attention kernel's epilogue](<./attention-output-gate-fused-epilogue.md>)
 - [Narrow 16-query-row verify attention with an 8-CTA cluster reduction (m16 mma.sync or N16 wgmma), rejected](<./narrow-query-cluster-verify-attention.md>)
 - [Zero masked K/V in partially visible WMMA attention tiles to keep verify rows batch-invariant](<../numerics/wmma-masked-v-zeroing-batch-invariance.md>)
+- [Token-tree verification over drafter top-k (DDTree)](<../speculative/token-tree-verification.md>)
 
 <!-- END GENERATED REFERENCES -->

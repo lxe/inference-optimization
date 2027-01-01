@@ -12,6 +12,9 @@ summary: Reproduce the reference engine's BF16 rounding steps, FP8 attention rou
   them, stay as close to stock as stock is to itself, at about 0.3-0.6% kernel cost; computing more
   exactly than the reference is also a deviation.
 hardware:
+  - Radeon 8060S (gfx1151)
+  - Radeon Pro W7900 (gfx1100)
+  - Radeon RX 7900 XTX (gfx1100)
   - H200 SXM (sm_90a)
   - 8x H200 NVLink node (serving)
 hardware_features:
@@ -25,6 +28,9 @@ model_features:
   - SwiGLU experts with NVFP4 per-group scales
   - per-expert post-RMSNorm
 models:
+  - Laguna S 2.1 Q4_K_M with BF16 DFlash
+  - NemoChonk Nano 95B-A7B W8/FP8
+  - Qwen4-35B-A3B
   - Muse Spark Open 816B-A42B NVFP4 (Muse Spark challenge model)
   - DFlash2 drafter (serving)
 bottleneck: quality
@@ -53,6 +59,13 @@ projects:
     result: "SiLU as stock's six .ftz instructions: 0 of 16,777,216 BF16 pairs differ; keeping Marlin's
       two BF16 roundings rejects a 2-3% faster single rounding (rel L2 vs Marlin 2e-4 -> 2.4e-3);
       lossless fixes cost vjeux's MoE kernel 7-19%"
+  - project: hipengine
+    status: default
+    date: 2026-12-27
+    result: >-
+      gfx1151, 52 texts against strict: eight-value residuals in NemoChonk Nano
+      +0.0009 +/- 0.0045 nats/token; Qwen4 FP16 dense +0.0016 +/- 0.0041. Retrieval
+      16/16 for each. Earlier short tests had blocked both variants.
 lineage:
   origin: The stock-matching attention mode and the routing-tail analysis are original to the
     project's Muse team (Dev 3, Dev 5). The rule that BF16 rounding points must be restored, and its
@@ -73,11 +86,15 @@ lineage:
     - IST-DASLab (Marlin)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-29-gfx1151-laguna-dflash-mismatches-MwfyhL11CcnD.md
     - https://github.com/Dao-AILab/flash-attention.git
     - https://github.com/IST-DASLab/marlin
     - https://github.com/alygg77/okc-muse-spark-kernels
     - https://github.com/trxphxle/okc-2026-muse-kernels
     - https://openkernelchallenge.dev/rules
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-nemochonk-residual-vectors-retest-OYfLf54VFmbu.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-35b-dense-f16-retest-4IvZDW6w8gu5.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-dense-unpack-precision-7mCsRcicX1kL.md
 ---
 
 ## What it does
@@ -139,6 +156,19 @@ error than the reference is.
 
 ## Results
 
+**Locate the first disagreement.** On gfx1151, Laguna S 2.1 with DFlash matched plain
+decoding in 20 of 36 paired runs (18 prompts, two repeats, 32 outputs). For the eight
+affected prompts, scoring the first differing position token by token traced three
+swaps to plain bulk prefill, four to DFlash and one to both. The top two logits were
+at most 0.22 apart. Do not assume plain bulk execution is the reference or that every
+mismatch is a rollback bug. DFlash also lost on speed, 15.7 vs 22.3 tok/s.
+
+More precision need not improve a model-level score. In hipEngine's separate
+Qwen4 UD-IQ3_XXS comparison, unpacking to FP32 and using four split-BF16 products
+instead of FP16 took 248 vs 157 ms at 512 tokens and 1,349 vs 728 ms at 4,000. The
+change did not lower measured loss. Check the actual operand and accumulation order,
+then test representative texts before paying for a more expensive product.
+
 | Where | Change | Measurement |
 |---|---|---|
 | decode_layer verify (muse-kernel, v28) | attention stock rounding on verify only | route margin max (40 seeds) v32 full 0.0263 -> 0.0156, v16 full 0.0201 -> 0.0132 (SGLang 0.0202 / 0.0132); 0/40 over 0.03; muse-layer score 1.865 / 1.864 -> 1.861 / 1.859 (~0.3%) |
@@ -180,6 +210,7 @@ error than the reference is.
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-29-gfx1151-laguna-dflash-mismatches-MwfyhL11CcnD.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-nemochonk-residual-vectors-retest-OYfLf54VFmbu.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-35b-dense-f16-retest-4IvZDW6w8gu5.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-dense-unpack-precision-7mCsRcicX1kL.md>)
 - [Dao-AILab/flash-attention](<https://github.com/Dao-AILab/flash-attention.git>)
 - [IST-DASLab/marlin](<https://github.com/IST-DASLab/marlin>)
 - [alygg77/okc-muse-spark-kernels](<https://github.com/alygg77/okc-muse-spark-kernels>)

@@ -6,12 +6,14 @@ secondary_categories:
   - gemm-gemv
   - quant-weights
   - multi-gpu
-summary: Screen every vocabulary row with a cheap low-precision pass that yields a provable interval
-  for its logit (the high 4 or 6 bit planes of a Q8_0 lm_head, or an INT8 copy of a BF16 head), then
-  compute exact logits only for rows whose upper bound can still reach the winner, giving the
-  bit-identical argmax or top-64 at 53-76% of the lm_head bytes; q4x and qfnx also split the rows
-  across two GPUs and exchange only activations and a few bytes of results.
+summary: >-
+  Bound each logit with the high 4 or 6 bits of Q8_0 weights or an INT8 copy of a BF16
+  head. Rescore only rows whose upper bound can still reach the winner. The Q8_0 screen
+  reads 53–76% of the head bytes for bit-identical argmax or top-64. q4x and qfnx split
+  rows across two GPUs and exchange only activations and small results. A statistical
+  cutoff instead of a proven bound can miss the winner even with exact rescoring.
 hardware:
+  - Radeon Pro W7900 (gfx1100)
   - 2x RTX 3090 (sm_86; GPU0 PCIe 4.0 x16, GPU1 PCIe 3.0 x4 via PCH, no P2P/NVLink)
   - RTX 5090 (sm_120, qfnx tests)
   - H200 (sm_90a, Muse study)
@@ -65,6 +67,19 @@ projects:
       survivors with exact BF16 head, bitwise identical winner values/argmax for rows 1-8, rows >8
       fallback; standalone row 1 7.51 -> 5.05 ms, row 4 7.77 -> 5.61 ms; AR 0.9392 -> 0.8809 s
       (25.55 -> 27.24 tok/s, +6.6%), adaptive MTP 0.8554 -> 0.8243 s, all IDs identical"
+  - project: hipengine
+    status: default
+    date: 2026-12-30
+    result: >-
+      Qwen4-35B Q6_K on gfx1151, probabilistic screen with exact rescoring: 90,720 screened
+      positions matched the full head and 10,048 fell back. Strict always reads the full head.
+  - project: hipengine
+    status: default
+    date: 2027-01-01
+    result: >-
+      W7900 NemoChonk Nano BF16 head: two signs per weight instead of a five-bit table,
+      107.4 to 119.0 tok/s without drafts (four chats × 96 outputs, median of three).
+      All 27,008 real-text positions matched the full head. Random inputs always fell back.
 lineage:
   origin: "Maxrio9/basalt's q80_vhead.cu (qwen4-nvfp4-gb10 branch, credited to CallitaCrushes, MIT): a
     bit-split Q8_0 vocab head with a 4-bit screen, exact interval bounds and an exact pass on
@@ -73,6 +88,7 @@ lineage:
     StargazerX0/SpecPilot (SPECPILOT_D4_HEAD=int8 / SPECPILOT_D2Q_HEAD=cert). hipEngine's NemoChonk
     per-row signed Q8 screen is a later independent implementation of the same exact-rescore idea."
   credit:
+    - RaBitQ authors and gufo contributors (probabilistic sign screen)
     - Maxrio9 / CallitaCrushes (basalt)
     - "@jmacftw (Jason McCartney, pointed to sparkmodelbench)"
     - Enntity (sparkmodelbench)
@@ -81,13 +97,18 @@ lineage:
     - shisa-ai/hipEngine contributors
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-nemochonk-sketched-head-ROXo8dHR2CNv.md
+    - https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-nemochonk-sketched-drafts-hCUJ304Mr6aY.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/kernels/hip_gfx1100/quant/gguf_screened_head.hip
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-screened-head-gbJy1pgMYGub.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-screened-head-qualified-LVeOmUJ6y26O.md
     - https://github.com/Enntity/sparkmodelbench
     - https://github.com/Maxrio9/basalt/blob/qwen4-nvfp4-gb10/src/models/qwen4exp/kernels/q80_vhead.cu
     - https://github.com/StargazerX0/SpecPilot
     - https://x.com/jmacftw/status/2129285403345567864
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1151/nemochonk.hip
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/nemochonk_device.py
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/kernels/hip_gfx1151/nemochonk.hip
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/runtime/nemochonk_device.py
 ---
 
 ## What it does
@@ -96,7 +117,7 @@ The lm_head is the biggest single matrix read per decode step on small-active Mo
 about 540 MB, read every token even though greedy decoding only needs the one row with the largest dot product (and
 top-k sampling only the top 64). A full GEMV near roofline still took 713 us per step on one RTX 3090.
 
-The screen exploits that ranking needs bounds, not values. A cheap pass over a truncated copy of every row computes an
+In the certified version, a cheap pass over a truncated copy of every row computes an
 interval [c - m, c + m] guaranteed to contain the exact logit. Any row whose upper bound is below a threshold that some
 other row provably reaches cannot be the argmax (or in the top-k), so it is skipped. The few survivors are computed
 exactly, with the same floating-point operation order as the full kernel, so the selected token and the top-k values
@@ -142,14 +163,20 @@ reset, which keeps them valid across CUDA graph replays.
 candidates in BF16 and certify that the BF16 argmax is among them. Muse Spark's head is 202,048 x 8192 BF16, about
 414 MB per GPU under tensor parallelism; the INT8 copy adds about 207 MB per GPU.
 
-**Per-row signed Q8 screen with exact BF16 rescore (hipEngine NemoChonk).** At load, the 1.61 GB BF16
+**Earlier signed Q8 screen with exact BF16 rescore (hipEngine NemoChonk).** At load, the 1.61 GB BF16
 262K-vocab head is packed into a per-row signed Q8 coarse table plus a residual radius. A 64-shard
 seed computes coarse scores and each row's residual bound; `lm_head_screen_argmax` filters
 survivors by the bound and rescores only those rows with the exact BF16 head, breaking ties to the
 lowest token id. Winner values and argmax are bitwise identical to the full BF16 head for rows
 1-8; rows above 8 fall back to full logits. Greedy target verification, greedy AR decode and
-resident AR/MTP greedy batches route `argmax_only` through the screen while sampled rows keep full
-logits.
+resident AR/MTP greedy batches used this screen while sampled rows kept full logits.
+
+**Reuse a screen across heads.** On W7900, [NemoChonk's later BF16 path](https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-nemochonk-sketched-head-ROXo8dHR2CNv.md) uses the
+probabilistic sign screen for greedy decoding and [sampling](<./shortlist-sampling-with-tail-mass-bounds.md>).
+The [drafter](https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-nemochonk-sketched-drafts-hCUJ304Mr6aY.md) also uses the top 16 instead of keeping its own four-bit head.
+This saved 432 MiB but barely changed throughput. Estimate the omitted mass before
+using shortlist probabilities to choose draft depth. Ignoring it inflated confidence
+and caused 6% more drafts.
 
 ## Why it fits the hardware and the model
 
@@ -171,7 +198,16 @@ the head, and its 3.3 GB/s link is fine for a few KB per token.
 
 ## Tradeoffs and pitfalls
 
-- **Only selection is exact.** Greedy and top-k (k <= 64) are bit-identical; anything that needs the full
+- **Exact rescoring cannot recover a discarded winner.** Unlike the interval screens above,
+  Qwen4's [RaBitQ variant](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/kernels/hip_gfx1100/quant/gguf_screened_head.hip)
+  uses a statistical cutoff. Rotate the weight residual, keep one sign per component and
+  rescore the best 64 estimates exactly. Screen possible challengers with a second residual
+  sign before rescoring survivors. The 6.5-deviation margin can miss an outlier.
+  [All 90,720 screened positions matched](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-screened-head-qualified-LVeOmUJ6y26O.md);
+  the other 10,048 overflowed the candidate buffer and ran the full head. Use the full head
+  for strict agreement or when the caller needs all logits.
+
+- **The certified q4x path guarantees only selection.** Greedy and top-k (k <= 64) are bit-identical; anything that needs the full
   distribution (top-p without top-k, full softmax, log-probabilities, eval logits, presence penalties in q4x's first
   version) must use the full exact GEMV.
 - **Hidden fallbacks.** In q4x a server default of `presence_penalty = 1.5` for reasoning-off requests silently sent
@@ -189,11 +225,11 @@ the head, and its 3.3 GB/s link is fine for a few KB per token.
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-nemochonk-sketched-head-ROXo8dHR2CNv.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-nemochonk-sketched-drafts-hCUJ304Mr6aY.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/kernels/hip_gfx1100/quant/gguf_screened_head.hip>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-screened-head-gbJy1pgMYGub.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-screened-head-qualified-LVeOmUJ6y26O.md>), [Citation 6](<https://github.com/shisa-ai/hipEngine>), [Citation 7](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/kernels/hip_gfx1151/nemochonk.hip>), [Citation 8](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/runtime/nemochonk_device.py>)
 - [Enntity/sparkmodelbench](<https://github.com/Enntity/sparkmodelbench>)
 - [aktor-lab/basalt](<https://github.com/Maxrio9/basalt/blob/qwen4-nvfp4-gb10/src/models/qwen4exp/kernels/q80_vhead.cu>)
 - [StargazerX0/SpecPilot](<https://github.com/StargazerX0/SpecPilot>)
 - [Post by @jmacftw](<https://x.com/jmacftw/status/2129285403345567864>)
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1151/nemochonk.hip>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/nemochonk_device.py>)
 
 ## Related techniques
 

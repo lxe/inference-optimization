@@ -11,6 +11,7 @@ summary: "Turn drafting on only where measured speculative ms/token beats plain 
   bursts and outlier rejection (qfnx); qfnx's first governor averaged per-step ratios and switched
   MTP off for 67% of tokens, which the ratio-of-sums rewrite fixed."
 hardware:
+  - Radeon 8060S (gfx1151)
   - 2x RTX 3090 (sm_86) + i7-12700K, 128 GB DDR4
   - RTX 5090 (sm_120a)
   - MI325X (gfx942)
@@ -81,6 +82,13 @@ projects:
       14.7/15.3/13.9 vs 14.3/13.8/12.8 tok/s). Multi-slot batch crossover on M3 Ultra
       (--spec-max-b 1): MTP wins at B=1 (+12% RAM 75.5 vs 67.5 tok/s, +38% cold NVMe 24.6 vs
       17.8 tok/s), while batched rows win from B>=2 (B=2 NVMe 21.1 vs 18.4, RAM 110.3 vs 68.6)"
+  - project: hipengine
+    status: rejected
+    date: 2026-12-31
+    result: >-
+      Radeon 8060S Qwen4-35B with DFlash2: dropping the drafter for good after two passes
+      without drafts cut three prose-then-code answers from 112.1 / 112.7 / 129.0 to
+      64.2 / 64.1 / 63.9 tok/s.
 lineage:
   origin: "Per-machine calibration gate: Project Maya (mw00 / @PeasantSmith). Live governor with
     ratio-of-sums, probe bursts and outlier rejection: original to qfnx, after the project's
@@ -92,9 +100,11 @@ lineage:
     - the project team
     - qfnx Claude agent (qfn-claude)
     - pocket-engine Claude sessions
+    - shisa-ai/hipEngine contributors (permanent fallback test)
     - Nikita Nosov (@nik1t7n, Undertow Apple Silicon NVMe governor and batch crossover)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-31-qwen4-rest-to-plain-gfx1151-7yRCRQmpKWu9.md
     - https://github.com/mw00/project-maya
     - https://github.com/nik1t7n/undertow
     - https://github.com/nik1t7n/undertow/blob/main/docs/decisions.md
@@ -194,6 +204,11 @@ drafting slower than none on a V100 with 64 GB RAM, and one RTX 3090 with 64 GB 
   catastrophic speculation; drop warm-up samples and outliers.
 - **Reset probes per request.** Acceptance belongs to the text, so a backoff learned on one prompt should not
   suppress drafting on the next.
+- **Keep probing after a pause.** A request can open with prose and continue with code. hipEngine
+  tried [dropping the drafter until the end of the answer](https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-31-qwen4-rest-to-plain-gfx1151-7yRCRQmpKWu9.md) after two passes without
+  drafts. Three 700-token answers that began with 120–150 words of prose lost it after
+  4–60 tokens and ran at 64 tok/s instead of 112–129. Pure prose gained (76.0 → 79.7), so a
+  prose benchmark alone would have approved the change.
 - **One sequence must not force a batch to verify.** In a continuous batch the verify decision is per step;
   pocket-engine needs a quorum so that a single guess does not make every sequence pay the verify cost.
 - **Check the other caps.** After the pocket-engine gate went in, 16 concurrent copy requests still showed no gain
@@ -206,6 +221,7 @@ drafting slower than none on a V100 with 64 GB RAM, and one RTX 3090 with 64 GB 
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-31-qwen4-rest-to-plain-gfx1151-7yRCRQmpKWu9.md>)
 - [mw00/project-maya](<https://github.com/mw00/project-maya>)
 - [nik1t7n/undertow](<https://github.com/nik1t7n/undertow>) — [Citation 1](<https://github.com/nik1t7n/undertow>), [Citation 2](<https://github.com/nik1t7n/undertow/blob/main/docs/decisions.md>)
 

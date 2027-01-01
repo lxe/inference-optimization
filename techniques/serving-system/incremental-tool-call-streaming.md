@@ -21,6 +21,7 @@ models:
   - Qwen4-35B-A3B
 bottleneck: latency/launch
 related:
+  - incremental-output-decode
   - segment-aware-chat-template-tokenization
   - agent-tool-loop-repetition-mitigations
   - tcp-nodelay-streaming
@@ -160,6 +161,7 @@ runs.
 
 ## Related techniques
 
+- [Incrementally decode streamed output instead of re-decoding the whole answer](<./incremental-output-decode.md>)
 - [Exact chat-template port with segment-aware tokenization (control-token anti-injection)](<./segment-aware-chat-template-tokenization.md>)
 - [Breaking agent tool-call repetition loops (flat edit schema, repeat reminder, sampling temperature)](<./agent-tool-loop-repetition-mitigations.md>)
 - [TCP_NODELAY on streaming HTTP connections](<./tcp-nodelay-streaming.md>)

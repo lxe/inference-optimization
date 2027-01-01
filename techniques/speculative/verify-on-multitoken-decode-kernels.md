@@ -10,7 +10,9 @@ summary: Run a 2-8 token speculative verify through the decode GEMV kernels (whi
   to build drafting at all by a precomputed gate (verify must cost at most ~1.3 decode steps at ~60%
   acceptance); in dsx on 2x RTX 3090 with CPU experts the 2-token verify fell from 101 to 55 ms
   against a 35 ms decode step, still above the 47 ms gate, so drafting was stopped on that box.
+  For recurrent layers, batch independent projections but update state in token order.
 hardware:
+  - Radeon 8060S (gfx1151)
   - 2x RTX 3090 (sm_86) + host RAM with CPU-computed experts (dsx the test machine box)
 hardware_features:
   - decode GEMV kernels taking up to 8 token rows
@@ -21,6 +23,8 @@ model_features:
   - DSpark draft layers
   - Engram n-gram embedding rows
 models:
+  - Qwen3.6-35B-A3B UD-Q4_K_M
+  - Qwen4-35B-A3B UD-Q4_K_XL
   - DeepSeek-V4.1-Flash-1017 (2-bit GSQ quant)
 bottleneck: host RAM
 related:
@@ -38,15 +42,36 @@ projects:
     result: 2-token verify 101 -> 71 -> 55 ms (2.9 -> 1.5 decode steps of ~35 ms); 3-token 109 -> 87 ->
       ~70 ms; gate ~47 ms (1.3 steps) missed; estimated +0-5% greedy, so DSpark drafting stopped on
       2x RTX 3090 while the verify fixes were kept; plain decode unchanged at 29 tok/s
+  - project: hipengine
+    status: default
+    date: 2026-12-29
+    result: >-
+      Qwen3.6 MoE on gfx1151 with BF16 KV and FP32 recurrence, 1,511-token context:
+      batching projections around ordered state updates cut three-row verification from
+      54.772 to 41.796 ms. Eight rows were diagnostic only.
+  - project: hipengine
+    status: default
+    date: 2026-12-30
+    result: >-
+      Qwen4 on gfx1151, four requests with three drafts each: one wide Q8 projection per
+      eligible matrix instead of two eight-row launches cut the check from 62.8 to 57.5 ms.
 lineage:
   origin: The verify-path work and the cost gate are original to dsx; the motivation was DeepSeek's
     DeepInfer, whose confidence-scheduled verification decides how many draft tokens to verify.
     Strata and Project Maya also run verify windows through their decode MoE path.
   credit:
+    - shisa-ai/hipEngine contributors (ordered updates and shape dispatch)
     - dsx Claude session (the project's deepseek-quant / dsx work)
     - DeepSeek (DeepInfer, DSpark)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-31-gemma4-shared-check-profile-pfRTBcKEsp5g.md
+    - https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-30-nemochonk-flash-exact-pOro2PJ6yKrE.md
+    - https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-30-qwen4-passes-of-17-to-56-rows-16fTmObXU46V.md
+    - https://github.com/shisa-ai/hipEngine/commit/68578a5f59
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-29-moe-verify-iOpWWt8aEczw.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-wide-projections-9-to-16-rows-BHQOC0kA01aA.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-wide-shared-checks-Vwd8se6YjsAq.md
     - https://github.com/deepseek-ai/DeepInfer
 ---
 
@@ -82,6 +107,43 @@ the same state and prints median ms per pass against ms per decoded token.
 **The gate.** With greedy acceptance of the first draft around 60% for the 2-bit model, a 2-token pass yields about
 1.6 tokens. Drafting wins only if the pass (plus draft compute) costs under about 1.3 decode steps. With a ~35 ms
 decode step that gate is about 47 ms for 2 tokens.
+
+### Batch projections without reordering state updates
+
+Project all available rows together, then advance attention and recurrence in token order.
+Give each row its own causal limit. Keep a journal so a partial acceptance commits only the
+accepted prefix. Preserve the decode reduction order where exact agreement is required.
+
+Test both sides of a dispatch boundary. In [Qwen3.6 MoE](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-29-moe-verify-iOpWWt8aEczw.md),
+eight diagnostic rows took 88.339 → 89.738 ms at 1,015 context tokens but 196.233 → 96.279 ms
+at 1,016, where split-K began. At the serving maximum of three rows, the improvement at
+1,511 tokens was 54.772 → 41.796 ms.
+
+Choose by matrix shape too. For [9–16 Qwen4 rows](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-wide-projections-9-to-16-rows-BHQOC0kA01aA.md),
+one FP16 matrix launch beat two row launches when both dimensions were at least 2,048.
+At 16 rows, 2,048 × 8,192 took 180 → 97 µs, but 2,048 × 512 took 22 → 30 µs.
+Strict kept the row kernels. Above 16 rows, the shared pass uses wide projections and
+experts but still processes the screened output head in groups of 16.
+
+Very wide launches can waste reads on small matrices. In [9–56 row passes](https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-30-qwen4-passes-of-17-to-56-rows-16fTmObXU46V.md),
+Qwen4 runs matrices of up to 3 MB eight rows at a time because they stay in cache between
+launches. Together with expert kernels extended from 16 to 56 rows, this cut a check of four requests with
+eight rows each from 80.5 to 71.0 ms.
+
+### Price exact agreement
+
+Prefill kernels can be faster for verification but round differently from decode:
+
+- **Gemma 4, gfx1151.** Letting the production profile [check with prefill kernels](https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-31-gemma4-shared-check-profile-pfRTBcKEsp5g.md)
+  raised three prompts from 86.3 / 122.2 / 121.4 to 103.8 / 157.9 / 157.0 tok/s. Their text
+  did not change, but 12 of 24 other answers left the plain decoding path, mostly at
+  near ties. In two, the drafted word led 0.68 to 0.32. With exact rows all 24 matched.
+- **NemoChonk Flash, gfx1151.** Above eight rows, [decode kernels in tiles of eight](https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-30-nemochonk-flash-exact-pOro2PJ6yKrE.md)
+  replaced the prefill kernel. Logits identical to plain decoding went from 0 of 27 to 33 of 33
+  at three requests, and a short batch slowed from 1,623 to 1,835 ms.
+
+Offer the exact path as a profile, and check that the serving loop uses the profile's
+kernels. Gemma's loop had ignored it.
 
 ## Why it fits the hardware and the model
 
@@ -126,6 +188,7 @@ memory measured 1.2-1.7x on code and math.
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-31-gemma4-shared-check-profile-pfRTBcKEsp5g.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-30-nemochonk-flash-exact-pOro2PJ6yKrE.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-30-qwen4-passes-of-17-to-56-rows-16fTmObXU46V.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/commit/68578a5f59>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-29-moe-verify-iOpWWt8aEczw.md>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-wide-projections-9-to-16-rows-BHQOC0kA01aA.md>), [Citation 7](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-wide-shared-checks-Vwd8se6YjsAq.md>)
 - [deepseek-ai/DeepInfer](<https://github.com/deepseek-ai/DeepInfer>)
 
 ## Related techniques

@@ -13,6 +13,7 @@ summary: When the host can prove every split CTA of a split-KV attention grid is
   back to a last-CTA merge.
 hardware:
   - H200 (sm_90a)
+  - Radeon 8060S (gfx1151, Strix Halo RDNA3.5 APU)
 hardware_features:
   - atom.acq_rel.gpu / atom.add.release.gpu
   - ld.acquire.gpu polling with __nanosleep
@@ -26,6 +27,7 @@ model_features:
 models:
   - Muse Spark challenge model (Open Kernel Challenge attention board)
   - Muse Spark Open 816B-A42B NVFP4 (serving verify attention)
+  - Qwen4-35B-A3B (gfx1151, rejected fused decode kernel)
 bottleneck: latency/launch
 related:
   - software-grid-barrier-parity-counters
@@ -39,6 +41,7 @@ related:
   - pdl-edge-selection-co-residency
   - instruction-cache-hot-code-budget
   - split-kv-split-count-policy
+  - kfd-compute-queue-remap-stall-recovery
   - fused-split-merge-epilogue
 projects:
   - project: muse-kernel
@@ -65,6 +68,15 @@ projects:
     date: 2026-11-02
     result: attention-board +0.68% (vjeux 1102-020009-codex) did not transfer; cooperative grid barrier
       with all helpers M1 -.49%
+  - project: hipengine
+    status: rejected
+    date: 2026-12-27
+    result: >-
+      gfx1151 Qwen4-35B-A3B fused decode kernel used a software barrier across 320 workgroups
+      of 4 waves, requiring all 1,280 wave slots. It hung in all three rounds beside a second
+      server. In round three, 1,276 slots were occupied by Qwen4 and its queue retired no
+      packets in 12 s. Three separate launches gave the same
+      bits and passed 7 of 7 rounds; plain decode was 1-4% slower, drafted decode unchanged.
 lineage:
   origin: The spin merge (every resident CTA merges a slice after a counter) is original to the
     project's Muse kernel team (Dev 1, 2026-10-23), with its one-round batched load compared against
@@ -76,10 +88,12 @@ lineage:
     - vjeux (Christopher Chedeau, okc-2026)
     - lee101 (openkernels)
     - FlashInfer (merge-states comparison)
+    - shisa-ai/hipEngine contributors (shared-GPU deadlock evidence)
   confidence: high
   source_urls:
     - https://github.com/flashinfer-ai/flashinfer
     - https://github.com/lee101/openkernels
+    - https://github.com/shisa-ai/hipEngine/commit/3cd1d3f46
     - https://github.com/vjeux/okc-2026
 ---
 
@@ -90,11 +104,10 @@ Split-KV attention at batch 1 runs one request over many CTAs (64-256 on an 80K-
 last-arriver pattern the CTA that arrives last on a counter does all of that for the whole request: it reads tens of
 KB of partials through one SM as a chain of dependent L2 round trips (~0.3-0.55 us each) and is the call's tail.
 
-If every CTA of the grid is resident at once, there is a better split of work: every CTA publishes its partial,
-waits at a software grid barrier, and then finalizes its own slice of the output rows. The merge becomes as parallel
-as the attention itself. The catch is correctness: a CTA spinning on a barrier that waits for a CTA which has not been
-scheduled yet deadlocks. So the host must prove co-residency from occupancy, and the kernel falls back to the
-last-CTA merge when it cannot.
+When every CTA can run at once, each publishes its partial, waits at a software grid barrier, then finalizes
+its own slice of the output. If the waiting CTAs occupy the slots needed by a CTA that has not started, the grid
+deadlocks. Occupancy gives an upper bound on capacity. Use a last-CTA merge or a separate launch unless the
+execution environment guarantees that all participants can run together.
 
 ## How it works
 
@@ -123,8 +136,8 @@ generations:
 5. `SPIN_CHECK` traps after 2^24 polls. It is an iteration count; reading `%globaltimer` per poll slowed the barriers
    about 1%.
 
-The host enables it only where it helps and is safe: not with clusters, only for non-flat grids with at least 64
-splits and `n_splits * B * pairs <= 2 * num_SMs` (flat q_len 8 grids use a grid-wide variant), because "the short
+The host excludes clusters and requires at least 64 splits and `n_splits * B * pairs <= 2 * num_SMs` for
+non-flat grids (flat q_len 8 grids use a grid-wide variant), because "the short
 sliding grids finalize faster in one CTA". After choosing the final kernel instance (generic, one-tile, or
 speculative-length build), it re-checks that instance's occupancy x SM count against the grid size and falls back to
 the plain build if the grid would not fit: "the instance actually launched must hold the whole grid, else its grid
@@ -163,6 +176,10 @@ On short sliding grids the request has few splits and little to finalize, so one
 
 - Never spin on CTAs that may not be resident. Check occupancy for the exact kernel instance launched, not a sibling
   build with different registers or shared memory.
+- An occupancy query does not reserve the GPU. In hipEngine's [fused Qwen4 decode kernel](https://github.com/shisa-ai/hipEngine/commit/3cd1d3f46),
+  a barrier between stages required 320 workgroups of four waves, all 1,280 slots on gfx1151. A second server
+  kept using the last four slots. The other 319 workgroups waited indefinitely for the missing group.
+  [Remapping the queue](<../hardware-os/kfd-compute-queue-remap-stall-recovery.md>) restored the same waiting waves.
 - Every CTA pays a polling round trip, and the barrier waits for the slowest split; if arrival spread dominates, a
   faster merge does not help.
 - Code presence costs: compiling `merge_row_cta` into the verify kernel, where it was unused, cost v16/v32 full +1.5% /
@@ -181,6 +198,7 @@ On short sliding grids the request has few splits and little to finalize, so one
 
 - [flashinfer-ai/flashinfer](<https://github.com/flashinfer-ai/flashinfer>)
 - [lee101/openkernels](<https://github.com/lee101/openkernels>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipEngine/commit/3cd1d3f46>)
 - [vjeux/okc-2026](<https://github.com/vjeux/okc-2026>)
 
 ## Related techniques
@@ -196,6 +214,7 @@ On short sliding grids the request has few splits and little to finalize, so one
 - [Which PDL edges pay: grid size, token count and co-residency](<../launch-fusion/pdl-edge-selection-co-residency.md>)
 - [Instruction-cache budget: dead, cold and run-once code slows tuned kernels](<../low-level-gpu/instruction-cache-hot-code-budget.md>)
 - [Split count and rows-per-block sizing for split-KV attention](<./split-kv-split-count-policy.md>)
+- [Recover a stuck KFD compute queue by remapping the process's queues](<../hardware-os/kfd-compute-queue-remap-stall-recovery.md>)
 - [Fused split merge epilogue: inverse RoPE, output quant or output gate in the combine](<./fused-split-merge-epilogue.md>)
 
 <!-- END GENERATED REFERENCES -->

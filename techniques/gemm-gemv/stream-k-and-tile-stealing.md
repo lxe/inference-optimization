@@ -11,6 +11,7 @@ summary: Give each persistent CTA an equal contiguous range of (output tile, k-s
   assignment and let finished CTAs steal the tail; it wins when the fix-up costs less than the
   wave-quantization or slow-SM tail it removes.
 hardware:
+  - Radeon 8060S (gfx1151)
   - RTX 5090 (sm_120a)
   - H200 (sm_90a)
 hardware_features:
@@ -25,6 +26,7 @@ model_features:
   - dense projections whose tile count does not divide the SM count
   - MoE expert kernels with uneven per-CTA finish times
 models:
+  - Qwen3.8-Flash-Next UD-Q4_K_XL
   - Qwen3.5-9B
   - Qwen3.6-27B
   - Muse Spark challenge model
@@ -58,6 +60,13 @@ projects:
     result: "H200: own dense stream-K BF16 GEMM 0.60-0.86x cuBLAS at 128 tokens (rejected); persistent
       stream-K m16 pooler 24.37 us vs cuBLASLt 20.48 us (rejected); MoE work stealing +7..+17 us
       (lost); WGS split-unit fix-ups ~2-3 us per partial end"
+  - project: hipengine
+    status: adopted
+    date: 2026-12-21
+    result: >-
+      gfx1151 Q8_0 prefill with FP16 inputs: at M=512, K=10,240, N=320, paired
+      operator ranges fell from 0.237–0.276 to 0.174–0.182 ms. Fresh-process prefill
+      medians 1.4377 vs 1.4064 s were within the reported 5% noise.
 lineage:
   origin: "Stream-K is Osama, Merrill, Cecka, Garland and Owens (NVIDIA and UC Davis), 'Stream-K:
     Work-centric Parallel Decomposition for Dense Matrix-Matrix Multiplication on the GPU' (arXiv
@@ -67,6 +76,7 @@ lineage:
     Muse measurements are the project's projects; the warp-parallel stream-K prologue is
     keell0renz's."
   credit:
+    - shisa-ai/hipEngine contributors (two-kernel Q8_0 adaptation)
     - Muhammad Osama
     - Duane Merrill
     - Cris Cecka
@@ -78,6 +88,8 @@ lineage:
     - Colfax Research (CUTLASS stream-K tutorial)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/79a073d612
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md
     - https://arxiv.org/abs/2301.03598
     - https://arxiv.org/abs/2607.19922
     - https://arxiv.org/abs/2609.24270
@@ -179,6 +191,17 @@ spread is only a few microseconds.
 
 ## Results
 
+**Underfilled grids on Radeon.** The [two-kernel implementation](https://github.com/shisa-ai/hipEngine/commit/79a073d612)
+splits the flattened work among 40 workgroups. A second launch reduces the partials
+in fixed order, avoiding inter-workgroup waits at the cost of 5,242,880 bytes of
+scratch. Dispatch requires 128–1,024 rows, K ≥ 4,096 and at most 32 output tiles.
+At 512 rows and N=320, shortening K to 2,048 gave 0.96× instead of a speedup.
+
+Fixed reduction order made repeated launches deterministic, not identical to the old
+order. The short gold prompts missed this path. A 512-token prompt exercised 96
+Stream-K launches; forced scoring over 64 tokens gave ΔNLL +0.00393 and 62/64 top-1
+matches. The operator gain did not establish an end-to-end gain.
+
 | Project | Setting | Measured |
 |---|---|---|
 | sass (RTX 5090, bf16, vs cuBLASLt exhaustive best, interleaved) | 9b.down M=512 | 252.4 -> 235.5 us (1.072x), `bf16_256x128x64B_s4_4x2_m1_streamk` |
@@ -223,6 +246,7 @@ No winning build of either is recorded.
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/79a073d612>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md>)
 - [Stream-K: Work-centric Parallel Decomposition for Dense Matrix-Matrix Multiplication on the GPU](<https://arxiv.org/abs/2301.03598>)
 - [DGNA: Dissecting GPU NUMA Architecture through Microbenchmarking and Data Analysis](<https://arxiv.org/abs/2607.19922>)
 - [Dissecting How Die Scaling Breaks GPU Fine-grained Scheduling](<https://arxiv.org/abs/2609.24270>)

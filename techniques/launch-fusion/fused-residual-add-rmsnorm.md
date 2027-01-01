@@ -7,8 +7,10 @@ secondary_categories:
   - multi-gpu
 summary: Add the residual and normalize in one kernel on the unrounded f32 sum (optionally
   zero-centred weights, a peer GPU's partial, a row gather and quantized output), instead of
-  separate add and norm launches.
+  separate add and norm launches. If the separate kernels exchange a rounded residual,
+  normalize that same rounded value to preserve their arithmetic.
 hardware:
+  - Radeon 8060S (gfx1151)
   - H100 (sm_90a)
   - H200 (sm_90a)
   - B200 (sm_100a)
@@ -28,7 +30,7 @@ models:
   - Qwen3.5 0.8B-9B
   - Qwen3.8-27B
   - Twin-Turbo-709 (Qwen3.8-27B fine-tune)
-  - Qwen4-35B-A3B (DFlash2 drafter)
+  - Qwen4-35B-A3B (DFlash2 drafter and target prompt mixer)
 bottleneck: latency/launch
 related:
   - fused-allreduce-residual-rmsnorm
@@ -60,15 +62,23 @@ projects:
     status: superseded
     date: 2026-10-12
     result: unmeasured
+  - project: hipengine
+    status: default
+    date: 2027-01-01
+    result: >-
+      Qwen4 prompt mixer on gfx1151: normalizing the stored BF16 residual removed
+      a difference between recorded and unrecorded passes at 40–64 rows.
 lineage:
   origin: Standard serving-engine fusion (vLLM's fused_add_rms_norm op and its add_rms compile pass).
     Our kernels were written in-house; none of the commits or code comments cite a source.
   credit:
+    - shisa-ai/hipEngine contributors
     - vLLM project
     - project contributors (switchyard and pocket-engine sessions)
     - the project team + q4x/q38x agents
   confidence: medium
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/467f1c666a
     - https://docs.vllm.ai/en/latest/design/fusions/
 ---
 
@@ -140,6 +150,11 @@ separated.
 
 - Writing the residual in bf16 while normalizing the f32 sum means the next layer sees a residual rounded once more
   than the norm did (our reading of the pocket-engine code; no project measured the KL effect of either choice).
+- **Match the store boundary.** Normalizing the unrounded FP32 sum differs from reading
+  back a BF16 residual. [Qwen4's prompt mixer](https://github.com/shisa-ai/hipEngine/commit/467f1c666a) exposed this at 40–64 rows when the same
+  width could run with or without replay. An earlier request could trigger recording and
+  change the next answer. Round once in registers and use that value for both the store
+  and the norm. Test the same prompt before and after recording.
 - q38x keeps the residual stream in f32 (twice the bytes of bf16), which avoids that rounding entirely at the cost
   of reading and writing 4 bytes per element instead of 2.
 - In pocket-engine the gather path reads and writes the residual at `src` and writes the output at row `r`; a
@@ -153,6 +168,7 @@ separated.
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipEngine/commit/467f1c666a>)
 - [Fusion torch.compile passes - vLLM](<https://docs.vllm.ai/en/latest/design/fusions/>)
 
 ## Related techniques

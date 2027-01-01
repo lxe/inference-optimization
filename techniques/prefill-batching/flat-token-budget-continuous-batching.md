@@ -8,6 +8,7 @@ summary: "Each engine step is one forward pass over a flat token list: every run
   token first, then prompt chunks of newly admitted requests up to a token budget (4,096 by
   default), so arrivals start next step and long prompts spread over steps."
 hardware:
+  - Radeon 8060S (gfx1151)
   - H100 SXM (sm_90a)
   - H200 (sm_90a)
   - B200 (sm_100a)
@@ -17,6 +18,7 @@ hardware_features: []
 model_features:
   - fixed-size recurrent state per request (Gated DeltaNet hybrid)
 models:
+  - Qwen3.6-35B-A3B UD-Q4_K_M
   - Qwen3.5 0.8B-9B
   - Qwen3.8-27B
 bottleneck: latency/launch
@@ -39,17 +41,27 @@ projects:
     status: default
     date: 2026-10-12
     result: "H100, 0.8B bf16, 64 in flight: 9,114 tok/s vs vLLM 6,057 (TTFT p50 0.065 vs 0.166 s)"
+  - project: hipengine
+    status: adopted
+    date: 2026-12-21
+    result: >-
+      gfx1151 short decode beside long prefill, separate vs packed forwards:
+      Qwen3.8-27B Q4_K_M 4.761 -> 3.304 s across ten flat steps; Qwen3.6-35B-A3B
+      1.412 -> 1.393 s. Output IDs matched in both workloads.
 lineage:
   origin: Iteration-level scheduling from Orca (Yu et al., OSDI 2022) and chunked prefill with
     stall-free batching from Sarathi-Serve (Agrawal et al.); the no-preemption admission rule is
     Switchyard's simplification.
   credit:
+    - shisa-ai/hipEngine contributors (mixed GGUF step)
     - Orca (Yu et al.)
     - Sarathi-Serve (Agrawal et al.)
     - Claude Code (switchyard-cuda)
     - project contributors (pocket-engine)
   confidence: medium
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/4aa40a9e39
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md
     - https://arxiv.org/abs/2403.02310
 ---
 
@@ -105,6 +117,14 @@ because the per-request state is fixed size and the chunked GDN prefill form wor
 
 ## Results
 
+The [gfx1151 implementation](https://github.com/shisa-ai/hipEngine/commit/4aa40a9e39)
+packed one prompt chunk with due greedy decode rows only for disjoint requests within
+the row budget. Position and total prompt length remained per request. Sampling, strict
+execution and incompatible state owners took separate forwards. Qwen3.8 dropped from
+4.761 to 3.304 s, but Qwen3.6 only from 1.412 to 1.393 s. Matched generated IDs did not
+mean identical logits: six teacher-forced prompts gave mean KL 3.452e-5 and 1.355e-4,
+respectively, with matching top-1 on all six for both models.
+
 switchyard-cuda against vLLM 0.31.0 on one RunPod H100 SXM, and on an RTX 5090, streamed chat completions with
 60-200-token prompts and 16-64 output tokens, greedy, default flags (`docs/cuda-engine.md` at bf4d257; output
 tok/s, median TTFT):
@@ -147,6 +167,7 @@ at 2,620 tok/s; that run's slowdown turned out to be the load client, not the bu
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/4aa40a9e39>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md>)
 - [Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve](<https://arxiv.org/abs/2403.02310>)
 
 ## Related techniques

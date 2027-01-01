@@ -6,12 +6,14 @@ category: kv-cache
 secondary_categories:
   - speculative
   - serving-system
-summary: A prefix-cache snapshot of a speculative engine must hold the drafter's own context (the
-  DFlash2 FP16 sliding KV ring, or the MTP layer's KV, scales, indexer keys and the boundary hidden
-  stream) next to the target KV and recurrent state, and the session lineage must record exactly the
-  tokens the speculative step wrote into KV, including a stop token and post-stop drafts; q4x does
-  the first two, qfnx learned the third from a 'snapshot header position 8571 != 8540' failure.
+summary: >-
+  Cache the drafter's state alongside the target's, or save enough hidden rows to rebuild it.
+  q4x saves the DFlash2 FP16 sliding KV ring or the MTP layer's KV, scales, indexer keys
+  and boundary hidden stream. Track every token retained in KV, including stop tokens
+  and post-stop drafts. Omitting them caused qfnx's 'snapshot header position 8571 != 8540'
+  failure.
 hardware:
+  - Radeon 8060S (gfx1151)
   - 2x RTX 3090 (sm_86)
   - GPU0 PCIe 4.0 x16
   - GPU1 PCIe 3.0 x4 via PCH
@@ -27,6 +29,8 @@ model_features:
   - hyper-connection streams (HC x4)
   - Gated DeltaNet recurrent state
 models:
+  - Qwen3.8-27B Q4_K_M with DFlash2 or NextN
+  - NemoChonk Flash 422B (MTP memory estimate)
   - Qwen4-35B-A3B (q4x)
   - Qwen3.8-Flash-Next 177B (qfnx)
   - Muse Glimmer 1.5 30B + DFlash2 (hipEngine)
@@ -72,6 +76,12 @@ projects:
       with position; 520-token MTP prefill 2.343 -> 0.158 s reusing 512 tokens (14.8x) with identical
       greedy IDs/text, hidden_entries=1 and mtp_entries=1; tiny-fixture MTP forward tokens 520 -> 9;
       AR-only entries are skipped because they have no hidden prefix"
+  - project: hipengine
+    status: default
+    date: 2026-12-23
+    result: >-
+      Qwen3.8 DFlash2 prefix reuse: 5,783 tokens 16,223 -> 281 ms; 1,083 tokens after a reply
+      2,433 -> 254 ms. Cold overhead about 0.2 s, 181-211 MiB per copy, at most four copies.
 lineage:
   origin: "Original to the project's q4x and qfnx engines (Antigravity agent sessions for the project
     team, Dec 4-8 2026). No outside source is cited in the commits or the transcript. SGLang PR
@@ -85,12 +95,21 @@ lineage:
     - shisa-ai/hipEngine contributors
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/docs/reference/QWEN-GGUF-RUNTIME.md
+    - https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-30-nextn-plain-prefix-LiowmegLexy8.md
+    - https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-30-nextn-unbound-yfgqD8cWJS1x.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/model-cards/MODEL-QWEN3.8-27B.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/muse_glimmer_dflash.py
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/qwen35_gguf_dflash2_prompts.py
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/runtime/qwen35_gguf_runner.py
     - https://github.com/sgl-project/sglang/pull/48785
     - https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/generation/muse_glimmer_gguf.py
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/generation/muse_glimmer_dflash.py
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/muse_glimmer_dflash.py
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/generation/muse_glimmer_gguf.py
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/generation/muse_glimmer_dflash.py
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/runtime/muse_glimmer_dflash.py
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-23-dflash2-prefix-reuse-Z06itvXz8T4Q.md
+    - https://github.com/shisa-ai/hipEngine/commit/193d31a9a5
 ---
 
 ## What it does
@@ -100,9 +119,9 @@ at some token position and restores it when a later request shares that prefix. 
 two more pieces of state exist that a target-only snapshot misses, and one bookkeeping rule gets easy to break.
 
 1. **The drafter's own context.** A DFlash2 drafter keeps a sliding KV ring over the target hidden states it has
-   seen. A native MTP head keeps its own attention KV for every position. If the snapshot restores the target but
-   not these, the drafter either attends to stale slots left by the previous request or starts cold, and acceptance
-   on the first steps of the resumed turn suffers.
+   seen. A native MTP head can keep its own attention KV. Restore that state or rebuild it from saved
+   inputs before drafting. Otherwise the drafter can read stale slots or start cold,
+   hurting acceptance on the first steps of the resumed turn.
 2. **The boundary input of an autoregressive MTP head.** MTP at position `p` consumes the target's last-layer hidden
    state at `p` and the token at `p+1`. On a suffix hit, the first new token's pair `(h_{pos-1}, suffix[0])` spans
    the cache boundary, so the hidden state from before the boundary has to be stored too.
@@ -190,13 +209,35 @@ tiny-fixture test reduced MTP forward tokens from 520 to 9.
 
 ### Unreturned tails and compacted draft start (hipEngine, 2026-12-20)
 
-In the Muse Glimmer 1.5 DFlash2 path, a verify block can accept rows past EOS or `max_tokens`. Those accepted but
-unreturned rows are still in the target and drafter KV, so before exposing state to prefix reuse or snapshots the
-provider truncates both the session and the drafter to
-`min(drafter.context_length, session.history.size, prompt_tokens + generated_tokens)`. Snapshot metadata also stores
+A cache hit must reproduce the arithmetic of the next request. In [Glimmer DFlash2](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/muse_glimmer_dflash.py),
+exact verification can retain the prompt and returned tokens, but never extra accepted rows past EOS or
+`max_tokens`. With INT8 verification, discard even the returned continuation. Only the prompt used ordinary
+arithmetic. Trim both caches to the common valid length, or reset a drafter that cannot rewind that far.
+Snapshot metadata also stores
 `drafter_kv_start` because the draft KV is compacted to a bounded physical suffix with a logical absolute start;
 restore passes that start to the drafter and rejects a snapshot that does not cover the live sliding window. Older
 dense draft arrays load with `start = 0` and rows beyond the bounded capacity are skipped.
+
+### Build the draft checkpoint on first use
+
+A plain request can populate the target cache without running the drafter. For
+[Qwen3.8 NextN](https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/docs/reference/QWEN-GGUF-RUNTIME.md), keep reusable BF16 target rows within the host budget. On the first
+speculative hit, restore any earlier draft checkpoint and replay just the missing rows
+through the head before prefilling the suffix. Replace the rows with a checkpoint plus
+the boundary hidden row. Keep the old rows alive until existing readers release them.
+
+Replay with the same projection settings and scratch as packed prefill. [Without them](https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-30-nextn-unbound-yfgqD8cWJS1x.md),
+confidence fell from 0.602078 to 0.599227 on one prompt. Crossing the 0.6 threshold
+added a cycle even though every output token matched.
+
+### Retain the lag, not every hidden row
+
+On the newer [NemoChonk prompt path](https://github.com/shisa-ai/hipEngine/commit/193d31a9a5),
+the draft head consumes target rows as prefill progresses, one token behind. Keep the
+latest pass and its preceding row, and save the last row with the prefix. For Flash at
+256K tokens, the estimated live hidden-row buffer shrinks from 2.75 GiB to 44 MiB with
+4,096-token passes. These are calculated sizes, not measured process peaks. A drafter
+that needs arbitrary earlier rows cannot use this bound without recomputing them.
 
 ## Why it fits the hardware and the model
 
@@ -213,6 +254,17 @@ tokens. It is independent of the drafter type.
 
 ## Results
 
+For Qwen3.8 on gfx1151, DFlash2 snapshots include recurrent state and the drafter
+window. Restoring 5,783 tokens cut prefill from 16,223 to 281 ms, but a third chat
+sharing only 700 tokens improved from 16,124 to 13,862 ms. Weigh likely reuse against
+the copy cost on a cold request and the memory per retained snapshot.
+
+The [27B provider](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/qwen35_gguf_dflash2_prompts.py)
+starts storing state at 128 processed tokens. Count tokens read by the target, not tokens
+printed: the last prediction may not have entered the cache yet. Leave enough suffix rows
+for the convolution. A shared draft check can rewind and rewrite rows, so invalidate
+packed slot mappings before trusting the same slot number again.
+
 | Project | Change | Measured | Conditions |
 |---|---|---|---|
 | q4x | DF2R ring trailer, [revision omitted] | Not measured alone. The commit fixed stale ring reads on cached turns. The same commit's headline, 81.7 -> 141.2 tok/s greedy and 90.7 -> 126.3 tok/s at T=1.0, comes mostly from moving `qsa_attn_splitkv` (341 -> 107 us/layer) and `df2_block_attn` (242 -> 67 us/layer) to mma.sync | Qwen4-35B-A3B, 2x 3090, live server with 1M context, 6K-token prompt |
@@ -221,8 +273,15 @@ tokens. It is independent of the drafter type.
 | hipengine | Unreturned-tail truncation + `drafter_kv_start` snapshot metadata | Live DFlash2/replay tests passed (13 passed, one gfx1151 skip); greedy and staged features matched logits path | W7900, Muse Glimmer 1.5 + DFlash2 |
 | hipengine | Hidden rows + MTP KV pages in shared radix entries | 520-token MTP prefill 2.343 -> 0.158 s reusing 512 tokens (14.8x), identical greedy IDs/text; tiny-fixture MTP forward tokens 520 -> 9 | gfx1151, NemoChonk, paged KVLiveSpans, `hidden_entries=1`, `mtp_entries=1` |
 
-No project measured draft acceptance on the first steps after a restore with and without the trailers, so the
-acceptance gain itself is unquantified.
+On [Qwen3.8-27B with NextN](https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-30-nextn-plain-prefix-LiowmegLexy8.md), ten prompts reused 512 tokens each and generated 64
+greedy tokens each. Rebuilding the missing draft state raised acceptance from 416/754
+to 438/727 and reduced cycles from 210 to 189. The first speculative hit took 371 ms
+less per request (paired median on gfx1151). Host storage fell from 5 to 2.01 MiB
+once the checkpoint replaced the rows.
+
+The q4x results do not isolate the effect of either trailer on draft acceptance in the
+first steps after restore. The hipEngine comparison measures a different mechanism:
+rebuilding missing draft state.
 
 ## Tradeoffs and pitfalls
 
@@ -252,9 +311,9 @@ acceptance gain itself is unquantified.
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/docs/reference/QWEN-GGUF-RUNTIME.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-30-nextn-plain-prefix-LiowmegLexy8.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-30-nextn-unbound-yfgqD8cWJS1x.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/model-cards/MODEL-QWEN3.8-27B.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/muse_glimmer_dflash.py>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/qwen35_gguf_dflash2_prompts.py>), [Citation 7](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/runtime/qwen35_gguf_runner.py>), [Citation 8](<https://github.com/shisa-ai/hipEngine>), [Citation 9](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/generation/muse_glimmer_gguf.py>), [Citation 10](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/generation/muse_glimmer_dflash.py>), [Citation 11](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/runtime/muse_glimmer_dflash.py>), [Citation 12](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-23-dflash2-prefix-reuse-Z06itvXz8T4Q.md>), [Citation 13](<https://github.com/shisa-ai/hipEngine/commit/193d31a9a5>)
 - [\[Feat\] spec/dflash: keep an all-sliding-window DFLASH draft's KV on the target's SWA slots](<https://github.com/sgl-project/sglang/pull/48785>)
 - [RadixArk/Qwen4-35B-A3B-Dflash2](<https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2>)
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/generation/muse_glimmer_gguf.py>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/generation/muse_glimmer_dflash.py>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/muse_glimmer_dflash.py>)
 
 ## Related techniques
 

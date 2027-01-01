@@ -27,12 +27,23 @@ projects:
     date: 2026-11-14
     result: "unmeasured on our stack; upstream allocator test: a 1,280-token shortfall on a 32,768-token
       leaf freed 4,096 tokens instead of 32,768 (28,672 kept)"
+  - project: hipengine
+    status: superseded
+    date: 2026-12-21
+    result: >-
+      Dense KV allocator fixture, 256 tokens per page: a five-page shortfall freed
+      exactly five pages of a 128-page leaf, keeping 31,488 tokens matchable. No GPU
+      latency run. The unused indexes were removed on December 26.
 lineage:
   origin: "SGLang PR #48096 (open at the time, opt-in), by SGLang contributors"
   credit:
+    - shisa-ai/hipEngine contributors (allocator test)
     - SGLang contributors (sgl-project)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/ff18b36bf6
+    - https://github.com/shisa-ai/hipEngine/commit/fe1f75ac14
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md
     - https://github.com/sgl-project/sglang/pull/48096
 ---
 
@@ -63,7 +74,13 @@ pool far from full, eviction rarely happens and the mode does nothing.
 
 ## Results
 
-Not built or measured on our stack. The upstream allocator test: a 1,280-token shortfall on a 32,768-token leaf freed
+A [hipEngine allocator fixture](https://github.com/shisa-ai/hipEngine/commit/ff18b36bf6)
+trimmed the exact page shortfall under memory pressure, not on quota expiry or explicit
+eviction. Five of 128 pages were released; the other 123 remained matchable. Tests
+checked nested prefixes and active leases. The [unused indexes were later removed](https://github.com/shisa-ai/hipEngine/commit/fe1f75ac14);
+this was not a live serving result.
+
+The Muse stack did not run this optimization. The SGLang allocator test: a 1,280-token shortfall on a 32,768-token leaf freed
 4,096 tokens instead of 32,768, keeping 28,672 cached. The sweep estimated it fits the 16/32-user workload with fewer
 whole-conversation evictions and fewer H2D reloads or recomputes, and rated it medium-low priority.
 
@@ -80,6 +97,7 @@ whole-conversation evictions and fewer H2D reloads or recomputes, and rated it m
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/ff18b36bf6>), [Citation 2](<https://github.com/shisa-ai/hipEngine/commit/fe1f75ac14>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md>)
 - [\[Perf\] radix-cache: Preserve long device prefixes during partial eviction](<https://github.com/sgl-project/sglang/pull/48096>)
 
 ## Related techniques

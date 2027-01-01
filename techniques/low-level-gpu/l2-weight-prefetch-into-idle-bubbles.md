@@ -9,9 +9,11 @@ summary: Issue cp.async.bulk.prefetch.L2 / prefetch.global.L2 (usually evict_las
   idle CTAs to pull a later kernel's weights into L2 while DRAM sits idle; on H200 this was neutral
   or negative almost everywhere and paid only for lines read soon after, before eviction.
 hardware:
+  - Radeon 8060S (gfx1151)
   - H200 (sm_90a)
   - RTX 5080 (sm_120)
 hardware_features:
+  - 32 MB last-level cache (gfx1151)
   - cp.async.bulk.prefetch.L2
   - prefetch.global.L2
   - __ldcg real L2 loads
@@ -23,6 +25,7 @@ model_features:
   - streamed-once MoE expert weights
   - latency-bound attention between weight-bound GEMVs
 models:
+  - Qwen4-35B-A3B UD-Q4_K_XL
   - Muse Spark Open 816B-A42B NVFP4 (OKC decode_layer, MoE, attention, bf16 projection boards)
 bottleneck: memory bandwidth
 related:
@@ -40,11 +43,18 @@ projects:
     result: "Synthetic 8-us bubble: full 28 MB bulk L2 prefetch saved 0.09 us of the 2.27 us a warm L2
       saves; every in-kernel attempt 0.5-24% slower; one exception, a 6 MiB evict_last unpooler
       prefetch in a low-DRAM tail, +0.557% at d1"
+  - project: hipengine
+    status: rejected
+    date: 2027-01-01
+    result: >-
+      Qwen4-35B on gfx1151: 200 extra weight-prefetch launches per recorded step
+      saved at most 0.7%. Plain steps took 15.81 instead of 15.92 ms.
 lineage:
   origin: Pattern widespread in public kernels (TRT-LLM llama4 FP8 ENABLE_PREFETCH, the Cohere
     megakernel's QKV/router prefetch during the previous O-proj tail); the H200 measurements and the
     falsification are original to the Muse kernel team
   credit:
+    - shisa-ai/hipEngine contributors
     - NVIDIA TensorRT-LLM
     - emre570
     - AshishKumar4 (OKC team)
@@ -52,6 +62,7 @@ lineage:
     - Muse Dev 4
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-qwen4-read-ahead-2unfGJIVsGBk.md
     - https://cohere.com/blog/megakernels
     - https://emre570.bearblog.dev/megakernel-decode/
     - https://github.com/AshishKumar4/open-kernel-challenge
@@ -114,7 +125,7 @@ fetched too early are evicted by the stream in between (the next layer's weights
 
 ## Results
 
-All numbers are on H200 (sm_90a) in the Muse Spark Open Kernel Challenge (OKC) harness, cold L2 after the
+The table covers H200 (sm_90a) in the Muse Spark Open Kernel Challenge (OKC) harness, cold L2 after the
 judge's flush.
 
 | Attempt | Where | Measured | Verdict |
@@ -153,6 +164,12 @@ first.
 
 ## Tradeoffs and pitfalls
 
+- **Check which barrier waits for the prefetch.** In [Qwen4 on gfx1151](https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-qwen4-read-ahead-2unfGJIVsGBk.md), a separate
+  kernel read 1–18 MB of upcoming weights into the last-level cache alongside the
+  preceding kernel. Both had to finish before the next barrier cleared. Despite
+  900 GB/s from cache versus 235 GB/s from memory, six-row checks went from
+  30.59 to 30.57 ms. This tested one recording, not an independent reader queue.
+
 - **The prefetch executes but the consumer gets nothing.** An earlier batch1flow build that issued all prefetches
   from 3 CTAs made the chain 14 us longer, so the instructions do run; yet the consumer saw only 0.09 of the 2.27 us
   a warm L2 gives. The cause was never found. Do not assume `cp.async.bulk.prefetch.L2` delivers what a real load
@@ -181,6 +198,7 @@ first.
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-qwen4-read-ahead-2unfGJIVsGBk.md>)
 - [Cohere's North Mini Code Megakernel Serving Engine | Cohere](<https://cohere.com/blog/megakernels>)
 - [Writing A Megakernel For LLM Decode - A Worklog](<https://emre570.bearblog.dev/megakernel-decode/>)
 - [AshishKumar4/open-kernel-challenge](<https://github.com/AshishKumar4/open-kernel-challenge>)

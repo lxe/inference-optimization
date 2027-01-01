@@ -11,6 +11,7 @@ summary: The kernel that produces an activation (RMSNorm, SiLU-mul/SwiGLU, gated
   next matmul's input format (Q8_0 int8 + per-32 scale, FP8 E4M3 + block scales, or fp16), so no
   standalone quantize or convert kernel runs between them.
 hardware:
+  - Radeon Pro W7900 (gfx1100)
   - RTX 3090 (sm_86)
   - H100 (sm_90a)
   - H200 (sm_90a)
@@ -35,6 +36,7 @@ model_features:
   - router top-6
   - gated attention output
 models:
+  - Muse-Glimmer-1.5-30B UD-Q4_K_XL
   - Qwen4-35B-A3B
   - Qwen3.8-Flash-Next
   - Qwen3.5 0.8B-27B
@@ -54,6 +56,7 @@ related:
   - in-gemm-last-cta-split-k-reduce
   - decode-small-kernel-fusion-sweep
   - deterministic-fixed-order-reductions
+  - coarse-block-int8-activation-quant
 projects:
   - project: q4x
     status: default
@@ -94,6 +97,14 @@ projects:
     result: "4x GTX TITAN X (sm_52), Qwen4-35B-A3B UD-Q4_K_XL: fusing 7-line warp Q8_1 quantize
       into dsv4_hc_pre_f32 compiled at REG:32 STACK:0 with 0 byte diffs across 1,152 floats (6/6
       cache hits, 0 misses), eliminating first-consumer quantize_row_q8_1_cuda launches"
+  - project: hipengine
+    status: opt-in
+    date: 2026-12-29
+    result: >-
+      W7900 Glimmer 1.5 `fast` verifier: normalization and SwiGLU kernels that also write
+      INT8 inputs cut the target graph from 738 to 582 launches and 42 requests from 48.018
+      to 47.435 s. Doing the same in the attention gate saved a further 0.2 s, but only with
+      eight waves per pair of heads.
 lineage:
   origin: "A common fusion with several independent origins in our projects. pocket-engine
     (2026-10-12), dsx AMD (2026-10-18) and volta (2026-10-23) built it with no outside source cited
@@ -114,6 +125,13 @@ lineage:
     - https://github.com/alesha-pro/Strata
     - https://github.com/sfumato-ai/seppia.git
     - https://x.com/FraZuppichini/status/2128867971699261661
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-norm-int8-fP2h1u24F60a.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-silu-int8-1hAuU1SbBcH2.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-producer-handoff-sSSulQ2iB3TE.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-swiglu-stats-WebASWRL1twF.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-swiglu-tiles-YINpgdFQxfYC.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-gate-int8-w1-XLqP4EIdSsVQ.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-gate-int8-w8-lDKtJZtlVAth.md
 ---
 
 ## What it does
@@ -205,6 +223,23 @@ quantize launch. It also stops paying when the conversion is put on the consumer
 | dsx | MI325X, DeepSeek-V4.1-Flash | gemv2 producer-written FP8/bf16 activations and last-block epilogues, targeting ~600 small launches per batched step; no isolated number | default |
 | qfnx | RTX 3090 (on the test machine), Qwen3.8-Flash-Next | HC `site_fused` producing the quantized activation at T=1: 26.7 vs 25.9 us per site; at T=5 49.5 vs 44.2 us; tie on RTX 5090 | reverted |
 
+### Check who owns the scale group
+
+Fuse quantization where a wave already has the values that share a scale. In Glimmer's
+16-row INT8 verifier on a W7900, normalization staged the row in shared memory and assigned
+one wave per 256 values. SwiGLU also used one wave per group. Together these changes
+[cut the graph from 738 to 582 launches](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-producer-handoff-sSSulQ2iB3TE.md)
+and wall time for 42 requests from 48.018 to 47.435 s, with identical quantized bytes.
+
+Removing a launch is not enough. Fusing the attention output gate removed 52 launches either
+way, but [one wave per pair of heads](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-gate-int8-w1-XLqP4EIdSsVQ.md) was slower than the separate quantizer
+(45.733 versus 45.660 s). Eight waves took 45.487 s.
+
+If fusion forces the producer to own more outputs, count the blocks left to run. When the
+[joint gate and up projection wrote INT8 directly](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-swiglu-stats-WebASWRL1twF.md),
+each block had to own all 256 values of a group, leaving 78 blocks per layer. That took 47.184 s,
+against 46.763 s for [a separate quantizer after the joint projection](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-swiglu-tiles-YINpgdFQxfYC.md).
+
 ## Tradeoffs and pitfalls
 
 - **Bit-exactness is not automatic.** qfnx's fused HC path differed from the unfused kernels by up to 2e-7, which
@@ -234,6 +269,7 @@ quantize launch. It also stops paying when the conversion is put on the consumer
 - [alesha-pro/Strata](<https://github.com/alesha-pro/Strata>)
 - [sfumato-ai/seppia](<https://github.com/sfumato-ai/seppia.git>)
 - [Post by @FraZuppichini](<https://x.com/FraZuppichini/status/2128867971699261661>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-norm-int8-fP2h1u24F60a.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-silu-int8-1hAuU1SbBcH2.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-producer-handoff-sSSulQ2iB3TE.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-swiglu-stats-WebASWRL1twF.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-swiglu-tiles-YINpgdFQxfYC.md>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-gate-int8-w1-XLqP4EIdSsVQ.md>), [Citation 7](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-gate-int8-w8-lDKtJZtlVAth.md>)
 
 ## Related techniques
 
@@ -248,5 +284,6 @@ quantize launch. It also stops paying when the conversion is put on the consumer
 - [In-GEMM split-K reduce by the last-arriving CTA with a self-resetting counter](<../gemm-gemv/in-gemm-last-cta-split-k-reduce.md>)
 - [Profile-driven fusion of small decode glue kernels](<./decode-small-kernel-fusion-sweep.md>)
 - [Deterministic fixed-order reductions instead of float atomics](<../numerics/deterministic-fixed-order-reductions.md>)
+- [Int8 decode activations with one scale per 256 values](<../numerics/coarse-block-int8-activation-quant.md>)
 
 <!-- END GENERATED REFERENCES -->

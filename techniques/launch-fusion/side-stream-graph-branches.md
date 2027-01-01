@@ -12,6 +12,7 @@ summary: Put work that only a later kernel reads (shared-expert slice, hyper-con
   an H200 prefill layer, and lost in H200 decode where branches fight for SMs and each join breaks
   the PDL chain.
 hardware:
+  - Radeon 8060S (gfx1151)
   - 8x V100-SXM2-32GB (sm_70)
   - H200 (sm_90a)
   - RTX 3090 (sm_86)
@@ -19,6 +20,7 @@ hardware:
   - sm_75
   - sm_120
 hardware_features:
+  - HIP streams synchronized by events
   - CUDA streams captured into a graph (fork/join with events)
   - parallel graph nodes
   - persistent CTAs with an atomic work queue
@@ -30,6 +32,7 @@ model_features:
   - MoE grouped GEMM with small experts
   - router and pooler weight streams
 models:
+  - Qwen4-35B-A3B UD-Q4_K_XL
   - DeepSeek-V4.1-Flash-1017
   - Muse Spark Open 816B-A42B NVFP4 (challenge decode_layer and prefill_layer)
   - Qwen3.8-Flash-Next (Strata)
@@ -68,6 +71,13 @@ projects:
     date: unknown
     result: bit-exact, on by default on sm_86; Strata's docs say it was A/B-measured on RTX 3060 and
       A4000 with larger gains on Turing, but no number reached our harvest
+  - project: hipengine
+    status: default
+    date: 2027-01-01
+    result: >-
+      Qwen4-35B on gfx1151, 4,096-token prompt: 1,028 ms on one stream, 1,012 ms
+      with the shared expert on a second stream, 1,005 ms with the recurrence gate
+      and coefficients also overlapped. Outputs matched bitwise.
 lineage:
   origin: Generic CUDA stream fork/join inside graph capture. The specific branches in Volta and dsx
     are original to those projects (commit messages and DESIGN.md by project contributors); the
@@ -75,6 +85,7 @@ lineage:
     router on a side stream; alygg77 measured the H200 decode losses; Strata (Niko1221) ships its
     own side-mixer branches.
   credit:
+    - shisa-ai/hipEngine contributors
     - project contributors (Volta Main, Volta Scout, dsx sessions)
     - Muse kernel team (Dev D, Dev 5 / Dev A, hj Codex loop)
     - alygg77 (okc-muse-spark-kernels)
@@ -82,6 +93,8 @@ lineage:
     - Niko1221 / @coldniko (Strata)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-qwen4-side-queue-C2isFQq0RE6Y.md
+    - https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/hipengine/runtime/side_queue.py
     - https://github.com/Niko1221/Strata
     - https://github.com/alygg77/okc-muse-spark-kernels
 ---
@@ -114,6 +127,8 @@ The recipe is the same in every project:
 4. Keep the join as late as possible. In Volta the main stream waits only before the indexer's scores, not at the
    start of attention.
 
+hipEngine uses the same [two-event ordering](https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/hipengine/runtime/side_queue.py) for Qwen4 prefill without graph capture.
+
 Branches that were tried:
 
 | Project | Branch on the side stream | Runs beside | Join point |
@@ -125,6 +140,7 @@ Branches that were tried:
 | Muse prefill (v19o) | bandwidth-bound small-expert kernel (dab2, persistent, atomic queue) | CUTLASS persistent grouped W13 / SwiGLU / W2 | MoE output |
 | Muse decode | pooler + router weight stream; router/pooler split; Marlin expert halves | attention, or each other | inside the PDL chain |
 | Strata | mixer's input-only work (STRATA_SIDE_MIXER) | main decode chain | mixer output |
+| hipEngine (Qwen4 prefill) | Shared expert and its gate; recurrence gate and coefficients | Routing and routed experts; QKV projection | Before combining expert outputs; after QKV projection and convolution |
 
 The Muse prefill case shows the one structural condition that made a branch win on H200. Both the CUTLASS grouped
 GEMMs and the small-expert kernel need about 210 KB of shared memory, so they never share an SM. W13 has 576 tiles,
@@ -160,6 +176,9 @@ prediction missed by 10x.
 | Muse decode (alygg77 #2) | H200, earlier base | router/pooler split | 2.132 us (v16s), 3.223 us (v32s), 3.177 us (v32f) slower |
 | Muse decode (alygg77 #2) | H200, earlier base | Marlin expert halves on two streams | up to 35.3 us slower (d16f); d32f 11.9 and 21.8 us slower; broke bit identity |
 | Muse decode (hj loop) | H200, T1 | unpooler co-resident with the MoE (per-SMSP admission, full carveout) | unpooler started at 37.9 us against MoE end 60.9 us, yet S3/T4 ring splits scored .960/.950, dual sparse chains .948, original-MoE W .9755 and packed-input two-slot U1 .990 of baseline |
+
+In [Qwen4 prefill](https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-qwen4-side-queue-C2isFQq0RE6Y.md) on gfx1151, the two overlaps cut a 4,096-token prompt from
+1,028 to 1,005 ms. The 970 ms result also changed expert selection and the attention gate.
 
 Volta's `bdeb5d4` bundles the side stream with four other fixed-cost cuts, so its 58.7 -> 52.7 ms is not the branch
 alone. In Volta's DESIGN.md the side stream as a whole is called neutral in DP at 64 sessions.
@@ -212,6 +231,7 @@ to free SMs, was killed because v19o's overlap already filled the partial last w
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-qwen4-side-queue-C2isFQq0RE6Y.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/hipengine/runtime/side_queue.py>)
 - [Niko1221/Strata](<https://github.com/Niko1221/Strata>)
 - [alygg77/okc-muse-spark-kernels](<https://github.com/alygg77/okc-muse-spark-kernels>)
 

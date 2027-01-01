@@ -9,6 +9,7 @@ summary: Rescore each draft slot's top-16 candidates left to right with predeces
   the token chosen at the previous slot; acceptance rises from 87.6% to 92.1% on q4x's synthetic
   bench.
 hardware:
+  - Radeon Pro W7900 (gfx1100)
   - RTX 3090 (sm_86) x2 (q4x)
   - 8x H200 SXM (sm_90a) (Muse serving, SGLang)
 hardware_features:
@@ -47,6 +48,20 @@ projects:
     status: default
     date: unknown
     result: not separately measured; whole drafter graph 0.95 ms of a 16.5 ms cycle at 1 user
+  - project: hipengine
+    status: default
+    date: 2026-12-26
+    result: >-
+      W7900 Qwen4 UD-Q4_K_XL with DFlash2 Q8_0: score each row's candidates in parallel
+      across 32 lanes instead of serially. Greedy decode 9.203 -> 8.707 ms/token, faster
+      in 88/90 pairs. All token IDs and draft cycle counts matched.
+  - project: hipengine
+    status: opt-in
+    date: 2026-12-30
+    result: >-
+      W7900 Glimmer 1.5, 15-draft trees: normalizing only the 15 rows a tree can reach,
+      instead of all 240, cut 42 requests from 44.600 to 44.368 s with the same proposals
+      and outputs.
 lineage:
   origin: "The candidate selector is part of the DFlash2 release (z-lab / Inco; RadixArk drafters ship
     the weights); llama.cpp PR #27342 by Jian Chen added selector_top_k; sfumato-ai's seppia already
@@ -66,6 +81,10 @@ lineage:
     - https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2
     - https://inco.ai/blog/dflash2/
     - https://lmsys.org/blog/2026-06-15-next-generation-speculative-decoding-dflash-v2/
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-dflash2-parallel-selector-DBSxTx01QVvJ.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-select-host-WIzZRdH5q10Z.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-select-device-mpzydUm6z9fq.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/docs/campaigns/GFX1100-GLIMMER-CITRI.md
 ---
 
 ## What it does
@@ -134,6 +153,21 @@ selector weights.
 
 ## Results
 
+hipEngine parallelized the candidates **within** a row, not the dependent steps of the
+walk. The reduction must prefer the earliest candidate on ties. Tests covered 1, 7, 15
+and 16 candidates. The W7900 comparison used 30 prompts × 129 outputs × three repeats;
+a separate run after reboot (20 prompts × 65 outputs) measured 9.031 → 8.361 ms/token.
+
+**Score only the rows a tree reaches.** With 15 drafts and 16 candidates, the selector
+returns [240 rows of transition scores](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/docs/campaigns/GFX1100-GLIMMER-CITRI.md#select-reachable-proposals-without-changing-their-ranking). A 15-draft tree reads the root and at most 14 others.
+On a W7900 with Glimmer 1.5, a [native CPU scan](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-select-host-WIzZRdH5q10Z.md) normalizes only those
+15 rows. Over 42 requests, total time fell from 44.600 to 44.368 s, and from 44.516 to
+44.335 s in reverse order. If the best two paths are nearly tied, it falls back to the
+original search. None of the 1,104 measured drafts needed that.
+
+A [GPU version](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-select-device-mpzydUm6z9fq.md) took 44.463 s in the first comparison, where the CPU
+scan took 44.450 s. hipEngine kept the CPU scan because it needs no extra launch.
+
 q4x, 2x RTX 3090, Qwen4-35B-A3B, commit [revision omitted] (2026-12-05):
 
 | Measurement | Without selector | With selector |
@@ -169,6 +203,7 @@ Muse serving did not measure the selector separately; the whole drafter graph, s
 - [RadixArk/Qwen4-35B-A3B-Dflash2](<https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2>)
 - [DFlash 2: Keep drafting parallel](<https://inco.ai/blog/dflash2/>)
 - [The next generation of speculative decoding: DFlash and Spec V2](<https://lmsys.org/blog/2026-06-15-next-generation-speculative-decoding-dflash-v2/>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-dflash2-parallel-selector-DBSxTx01QVvJ.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-select-host-WIzZRdH5q10Z.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-select-device-mpzydUm6z9fq.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/docs/campaigns/GFX1100-GLIMMER-CITRI.md>)
 
 ## Related techniques
 

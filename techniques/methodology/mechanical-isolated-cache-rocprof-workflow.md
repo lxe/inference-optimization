@@ -45,7 +45,7 @@ lineage:
   confidence: high
   source_urls:
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/OPTIMIZATION.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/OPTIMIZATION.md
 ---
 
 ## What it does
@@ -136,7 +136,7 @@ against a cache that changed between build and trace.
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/docs/OPTIMIZATION.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/OPTIMIZATION.md>)
 
 ## Related techniques
 
@@ -146,6 +146,6 @@ against a cache that changed between build and trace.
 - [Profile on the real box first: nsys for where, ncu for why, SASS for what](<./profile-on-real-hardware-first.md>)
 - [Analytic roofline fallback and kernel-body duplicate-work audit when hardware PMCs are unavailable](<./analytic-roofline-fallback-when-pmc-broken.md>)
 - [gfx1151 long-prefill no-progress hazard: queue policy, containment paths and row constraints](<../hardware-os/gfx1151-long-prefill-queue-stall-containment.md>)
-- [Lower HSA_SCRATCH_SINGLE_LIMIT on homogeneous gfx1100 to release ROCr's per-process scratch reserve](<../hardware-os/gfx1100-rocr-scratch-reserve-threshold.md>)
+- [Lower HSA_SCRATCH_SINGLE_LIMIT on homogeneous gfx1100 to 16 MiB to release ROCr's per-process scratch reserve](<../hardware-os/gfx1100-rocr-scratch-reserve-threshold.md>)
 
 <!-- END GENERATED REFERENCES -->

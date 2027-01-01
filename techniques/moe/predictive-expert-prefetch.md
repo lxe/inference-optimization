@@ -12,6 +12,7 @@ summary: Guess which offloaded experts a layer will pick before it runs, by appl
   of CPU picks in a top-8) but every prefetch variant made decode slower on a DRAM-bound host, while
   Strata's CPU-cache variant gained about 6% on a different box.
 hardware:
+  - Radeon Pro W7900 (gfx1100)
   - 2x RTX 3090 (sm_86) on the test machine (GPU0 PCIe 4.0 x16, GPU1 x4)
   - i7-12700K (25 MB L3)
   - 128 GB DDR4-3200
@@ -30,6 +31,7 @@ model_features:
   - residual stream changes slowly between layers so the next router is predictable
   - top-10 routing (Qwen3.8-Flash-Next)
 models:
+  - NemoChonk Nano 95B-A7B
   - DeepSeek-V4.1-Flash-1017
   - Qwen3.8-Flash-Next
   - GLM-5.3-Flash (Maya/Strata GLM path)
@@ -83,6 +85,13 @@ projects:
     date: unknown
     result: decode B/A 0.95 (RTX 3060, misses only), 0.91 with look-ahead; P100 0.97/1.00; RTX 5070
       0.98; 2x RTX 3090 the same
+  - project: hipengine
+    status: rejected
+    date: 2027-01-01
+    result: >-
+      NemoChonk Nano, W7900 with 23 expert banks in RAM and 1,838 cache slots:
+      four guesses per block from the preceding block's routes covered 16% of
+      misses in plain decode and 8% with MTP. Offline only.
 lineage:
   origin: Pre-gated MoE (Hwang et al., ISCA 2024) runs a gate one block ahead to pick the next block's
     experts and copy them CPU->GPU. Project Maya (mw00, @PeasantSmith) applies it to DeepSeek V4.1
@@ -91,6 +100,7 @@ lineage:
     post-mortem are the project's dsx team's own. The next-token pattern table came from outside
     contributor butterwecksolutions (Christian Butterweck) in the dsx tiering PR.
   credit:
+    - shisa-ai/hipEngine contributors
     - Ranggi Hwang et al. (Pre-gated MoE)
     - mw00 / @PeasantSmith (Project Maya)
     - Niko1221 / @coldniko and Strata contributors
@@ -98,6 +108,7 @@ lineage:
     - the project team + DSX Dev 1 / Dev 4 agents
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-nemochonk-next-block-guess-99UnfrQAdvzy.md
     - https://arxiv.org/abs/2308.12066
     - https://arxiv.org/abs/2401.14361
     - https://arxiv.org/abs/2402.07033
@@ -122,19 +133,20 @@ Predictive prefetch tries to learn the picks early, while the GPU is still busy 
 and use the idle time to bring the guessed experts closer: into a GPU slot (so the GPU computes them instead of the
 CPU) or into the CPU's last-level cache (so the CPU computes them from cache instead of DRAM).
 
-Two predictors appear in our sources:
+Predict the next layer or the next token:
 
 - **Pre-gating (next-layer router lookahead).** Apply layer L+1's router weights to a hidden state that exists one
   layer earlier. The residual stream changes little between adjacent layers, so the top-k of that early score
   overlaps a lot with the real top-k.
+- **Next-layer pattern table.** Count which experts in adjacent layers fire together.
+  Test predictions against cache misses on held-out prompts, not all routed picks.
 - **Next-token pattern table.** For each expert picked at token t, look up which experts were most often picked at
   token t+1 (co-occurrence counts from logged routing) and prefetch the top 4.
 
 GPU0 waited ~4-9 ms per token for the CPU's RAM-bound experts on the test machine, which is the time these schemes tried to
-reclaim. The prediction part works. The prefetch part is where the trouble is: on a host where the CPU expert kernels already
-saturate DRAM, every prefetched byte is a DRAM read that competes with the CPU's real work, and half the guesses are
-wrong. dsx built and rejected three variants on that basis. Strata's CPU-cache variant gained about 6% on a different
-host, which shows the outcome depends on the machine's budget rather than on the predictor.
+reclaim. On a host where the CPU expert kernels already saturate DRAM, every prefetched byte is a DRAM read that
+competes with the CPU's real work, and about half the guesses in dsx's GPU-slot test were wrong. dsx rejected two
+live variants and a third predictor tested offline. Strata's CPU-cache variant gained about 6% on a different host.
 
 ## How it works
 
@@ -171,6 +183,14 @@ before its attention. The measurement below contradicted the estimate.
 ### Variant C: next-token pattern table (dsx tiering PR, measured offline, not built)
 
 On logged picks, predict each token's CPU picks from a top-4 table of experts most often picked at the next token.
+
+### Predict the next block's misses before issuing reads
+
+[hipEngine](https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-nemochonk-next-block-guess-99UnfrQAdvzy.md) built a table from nine prompts and replayed nine others offline.
+Even with 16 guesses per block, it covered only 37% of plain decode misses and
+23% with MTP. Ranking by recent use covered 31% and 28%. About nine in ten
+guesses would waste a 3.3 MB read. The team rejected both predictors without a
+live prefetch test. It did not try running the next block's router early.
 
 ### Strata's CPU-cache variant (STRATA_L3_PF)
 
@@ -253,6 +273,7 @@ smaller than V4.1's ~9 MB).
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-nemochonk-next-block-guess-99UnfrQAdvzy.md>)
 - [Pre-gated MoE: An Algorithm-System Co-Design for Fast and Scalable Mixture-of-Expert Inference](<https://arxiv.org/abs/2308.12066>)
 - [MoE-Infinity: Efficient MoE Inference on Personal Machines with Sparsity-Aware Expert Cache](<https://arxiv.org/abs/2401.14361>)
 - [Fiddler: CPU-GPU Orchestration for Fast Inference of Mixture-of-Experts Models](<https://arxiv.org/abs/2402.07033>)

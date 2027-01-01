@@ -12,6 +12,7 @@ summary: Keep a bounded set of snapshots of the non-append-only state (window ri
   checkpoint at or before its common prefix, and an exact retry also reuses the saved final logits
   and prefills nothing.
 hardware:
+  - Radeon 8060S (gfx1151)
   - RTX 3090 (sm_86)
   - RTX 5090 (sm_120)
   - H100 (sm_90a)
@@ -27,6 +28,7 @@ model_features:
   - Gated DeltaNet recurrent + conv state with no per-token rewind (Qwen3.5/3.8)
   - 3-bit KV history + BF16 recent window (Nanbeige runner)
 models:
+  - Qwen4-35B-A3B UD-Q4_K_XL
   - DeepSeek-V4.1-Flash-1017
   - Qwen3.5 0.8B-9B
   - Qwen3.8-27B
@@ -64,6 +66,20 @@ projects:
     date: 2026-11-24
     result: "2x RTX 3080 20 GB, Qwen3.8-Flash-Next IQ3_S: first 100-record edit 17.236 -> 11.527 s
       (-33.1%, combined with 16K -> 32K chunks); reused prefix 22,016 -> 32,831 tokens"
+  - project: hipengine
+    status: adopted
+    date: 2026-12-21
+    result: >-
+      Flash-Next gfx1151, 700-token exact retries: zero prefill, 0.225 s wall for
+      greedy and 0.274 s for controlled sampling. An extra forced 512-token split
+      increased cold prefill from 1.569 to 1.907 s and changed loss.
+  - project: hipengine
+    status: default
+    date: 2026-12-30
+    result: >-
+      Qwen4 on gfx1151, six sequential conversations with 2,890 shared tokens: from the
+      third request, moving the checkpoint closer to divergence cut first-token time from
+      300–304 to 84–89 ms. The first two requests saw no gain.
 lineage:
   origin: Several independent lines. pocket-engine's two-snapshot design (project contributors,
     2026-10-13) is original and was compared against vLLM's Mamba 'align' cache mode, llama.cpp
@@ -72,6 +88,7 @@ lineage:
     snapshot is a Codex build for the project team. The message-boundary and near-tail checkpoints
     come from Strata (Niko1221/Strata) contributors (Moor Wu; imanu).
   credit:
+    - shisa-ai/hipEngine contributors (exact retry on Flash-Next)
     - the project team
     - Claude (pocket-engine)
     - Sergey Ryabin (metacoma)
@@ -79,6 +96,9 @@ lineage:
     - Niko1221 (@coldniko) and Strata contributors Moor Wu and imanu
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-shared-beginning-stops-ly1R6jKJv9K5.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-short-prompt-pieces-Ymdc3AAIG6vT.md
+    - https://github.com/shisa-ai/hipEngine/commit/85a52d7c83
     - https://github.com/Niko1221/Strata
     - https://www.reddit.com/r/LocalLLaMA/s/CvHXaMxmNI
 ---
@@ -149,6 +169,14 @@ are an easy trade.
 
 ## Results
 
+**Cache the right first-token result.** In the [Flash-Next implementation](https://github.com/shisa-ai/hipEngine/commit/85a52d7c83),
+a saved argmax sufficed for greedy retries. Controlled sampling required raw logits;
+without them, the engine resumed normally rather than reusing the prior choice. Both
+700-token retries skipped prefill and returned matching IDs. The first cold run included
+compilation, so its wall time is not a comparable baseline. Forcing an extra boundary
+at 512 tokens slowed cold prefill and raised ΔNLL by 0.00708 over 160 tokens. Reusing
+an existing chunk boundary avoided that extra split.
+
 | Project | Conditions | Result |
 |---|---|---|
 | dsx PR #22 | 2x RTX 3090, CPU experts | divergent prompt replays 92 tokens instead of 1,792; exact retry replays 0 |
@@ -164,6 +192,12 @@ The Strata edit result combines the anticipatory boundary with a chunk-size chan
 engine based on v0.1.38 plus other changes, so its docs say it is not the isolated benefit of the checkpoint.
 
 ## Tradeoffs and pitfalls
+
+- **Revisit checkpoint spacing when short prefill gets faster.** Qwen4 left at least 512
+  tokens to reread because shorter suffixes ran slowly. Once the short kernels improved,
+  it could [stop near the first differing token](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-shared-beginning-stops-ly1R6jKJv9K5.md),
+  rounding back by at most one recurrence cycle. Measure the requests that discover the
+  split separately from later hits.
 
 - **Chunk geometry changes numerics.** Placing a checkpoint at a message boundary can split a prefill chunk, and a
   different split gives different floating-point results. A Strata checkpoint-grid patch that moved chunk boundaries to
@@ -191,6 +225,7 @@ engine based on v0.1.38 plus other changes, so its docs say it is not the isolat
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-shared-beginning-stops-ly1R6jKJv9K5.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-short-prompt-pieces-Ymdc3AAIG6vT.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/commit/85a52d7c83>)
 - [Niko1221/Strata](<https://github.com/Niko1221/Strata>)
 - [Reddit](<https://www.reddit.com/r/LocalLLaMA/s/CvHXaMxmNI>)
 

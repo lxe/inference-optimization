@@ -11,6 +11,7 @@ summary: Engram (n-gram memory) rows depend only on token ids, so dsx's prefill 
   never waits; 8K prefill on 2x RTX 3090 went 918 -> 954 tok/s cold and 1,001 -> 1,016 warm on a
   repetitive prompt, 792 -> 866 and 919 -> 937 on a code prompt, with byte-identical logits.
 hardware:
+  - Radeon 8060S (gfx1151)
   - 2x RTX 3090 (sm_86)
   - i7-12700K
   - 128 GB DDR4-3200
@@ -27,6 +28,8 @@ model_features:
   - rows addressed by hashed token n-grams
   - per-layer n-gram embedding (PLE) table in Qwen-family models
 models:
+  - Hy4.1 Flash INT4
+  - Qwen3.8-Flash-Next UD-Q4_K_XL
   - DeepSeek-V4.1-Flash-1017
   - DeepSeek-V4.1-Flash-1214
   - Qwen4-35B-A3B (Strata PLE variant)
@@ -58,23 +61,36 @@ projects:
     status: default
     date: 2026-12-14
     result: "Apple M5 Ultra (512 GiB), DeepSeek-V4.1-Flash-1214: 0.21 ms GPU Engram cost per decode step, 3,313.3 tok/s 4K cold prefill lossless and 3,139.6 tok/s 2K prefill --turbo, zero weight conversion"
+  - project: hipengine
+    status: default
+    date: 2026-12-27
+    result: >-
+      Hy4.1 process_madvise(WILLNEED) readahead before the 64-thread row copy: 4,096 rows for
+      one layer 593 -> 189 ms, four layers 1,953 -> 599 ms; whole 4,096-token prefill
+      1,056 -> 1,134-1,144 tok/s with pages evicted. With pages cached, one layer's
+      copy slowed from 34 to 61 ms. Reading 50,000 random rows in eight parts per
+      thread reached 147K rows/s at 32 threads versus 117K at 64 with one fault per thread.
 lineage:
   origin: Row dedup per chunk is original to dsx (project contributors, 2026-10-17). The chunk-start
     prefetch follows Project Maya's (Peasant Smith's) V4.1 prefill change, which gathers Engram rows
     for the whole prompt ahead of the layers; dsx implemented its own per-chunk version.
   credit:
+    - shisa-ai/hipEngine contributors
     - project contributors (dsx)
     - Peasant Smith (@PeasantSmith, mw00/project-maya)
     - "@sorek_UK (tweet that surfaced Maya's prefill change)"
     - Niko1221 (Strata PLE batch)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/hipengine/loading/page_reads.py
+    - https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-qwen4-embedding-table-page-reads-UlCn5L5vFMp2.md
     - https://github.com/Niko1221/Strata
     - https://github.com/mw00/project-maya
     - https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1017-Maya-GGUF
     - https://x.com/peasantsmith/status/2113269229654769862
     - https://x.com/servasyy_ai/status/2113450585198641208
     - https://x.com/sorek_UK/status/2114857728401137737
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-hy41-engram-readahead-kkkzxcT69ldo.md
 ---
 
 ## What it does
@@ -110,6 +126,11 @@ Strata's PLE analogue (`STRATA_PLE_BATCH=1`, Qwen4-35B-A3B) works the same way o
 thread gathers the next chunk's host-RAM PLE rows while the GPU processes the current chunk, and the PLE projections
 run as two full-chunk GEMMs instead of per-token work.
 
+**Deduplicate pages as well as rows.** Even a single token can cause many serial faults:
+[Flash-Next](https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-qwen4-embedding-table-page-reads-UlCn5L5vFMp2.md) reads 16 scattered rows of a 28.8 GB table. [Collect the pages](https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/hipengine/loading/page_reads.py)
+for the whole pass and issue `MADV_WILLNEED` hints before copying the first row.
+On gfx1151, 352 cold reads fell from 20.8 to 1.5 ms. Warm reads cost 0.02 ms more.
+
 ## Why it fits the hardware and the model
 
 The Engram read is pure host I/O (page faults from NVMe when cold, memcpy from page cache when warm) with no
@@ -119,6 +140,12 @@ gather per 8K chunk. Dedup pays because natural prompts repeat n-grams heavily: 
 distinct trigrams (38K distinct rows per layer), the dsx-source code prompt 5,753 (125K rows).
 
 ## Results
+
+On gfx1151, hipEngine asked the OS to read ahead before copying Engram rows with
+64 threads. With rows evicted first, one layer of a 4,096-token prompt took 189 ms
+instead of 593 ms. With the rows cached, that same helper-thread stage slowed from
+34 to 61 ms. Cached prefill changed little, from 1,163 to 1,160 tok/s. For one
+uncached token the extra work did not pay off: 78 ms before, 79–88 ms after.
 
 8K prefill on the test machine (`prefill-bench`, T16 v1 GGUF, one 8,192-token chunk, ctx 262,144, fixed placement, the
 2026-10-25 prefill profile flags; page cache dropped before each process; round 0 cold from NVMe, rounds 1-2 warm;
@@ -161,6 +188,7 @@ GPU Engram cost at `M = 1`, `3,313.3 tok/s` 4K lossless prefill).
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/hipengine/loading/page_reads.py>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-qwen4-embedding-table-page-reads-UlCn5L5vFMp2.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-hy41-engram-readahead-kkkzxcT69ldo.md>)
 - [Niko1221/Strata](<https://github.com/Niko1221/Strata>)
 - [mw00/project-maya](<https://github.com/mw00/project-maya>)
 - [peasantsmith/DeepSeek-V4.1-Flash-1017-Maya-GGUF](<https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1017-Maya-GGUF>)

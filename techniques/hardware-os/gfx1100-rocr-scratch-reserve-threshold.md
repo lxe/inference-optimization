@@ -1,16 +1,14 @@
 ---
 id: gfx1100-rocr-scratch-reserve-threshold
-name: Lower HSA_SCRATCH_SINGLE_LIMIT on homogeneous gfx1100 to release ROCr's per-process scratch reserve
+name: Lower HSA_SCRATCH_SINGLE_LIMIT on homogeneous gfx1100 to 16 MiB to release ROCr's per-process scratch reserve
 category: hardware-os
 secondary_categories:
   - offload-memory
   - serving-system
-summary: ROCr 7.2.4 reserves a 140 MiB single-dispatch scratch threshold per process and GPU even
-  when the engine's only scratch-bearing kernel uses a use-once path above it. Setting
-  HSA_SCRATCH_SINGLE_LIMIT=8388608 before libamdhip64 loads, only on homogeneous gfx1100 processes
-  and without overwriting a user value, releases the 132 MiB runtime reserve (128.6-131.1 MiB lower
-  measured whole-device process peaks) with throughput medians moving at most 0.235% and preserves
-  the 300 MiB allocate-once path.
+summary: >-
+  On gfx1100, lowering ROCr's scratch threshold from 140 to 16 MiB frees 124 MiB per
+  process per GPU. Going down to 8 MiB forced wide Qwen4 prefill kernels to allocate
+  scratch on every launch, slowing 512-token prefill by 10% on the W7900.
 hardware:
   - Radeon Pro W7900 (gfx1100)
   - RX 7900 XTX (gfx1100)
@@ -22,6 +20,7 @@ model_features: []
 models:
   - Qwen3.6-27B (Q4_K_M)
   - Qwen3.6-35B-A3B (UD-Q4_K_M)
+  - Qwen4-35B-A3B (UD-IQ3_XXS, UD-Q4_K_XL)
 bottleneck: VRAM capacity
 related:
   - rocm-host-memory-reclaim-and-queue-pitfalls
@@ -33,12 +32,21 @@ related:
   - hardware-fixed-cost-constant-tables
 projects:
   - project: hipengine
-    status: default
+    status: superseded
     date: 2026-08-15
     result: "HSA_SCRATCH_SINGLE_LIMIT=8388608 on gfx1100 removed 128.6-131.1 MiB from clean
       whole-device peaks at 512/1K/4K/8K; every throughput median moved at most 0.235% and IDs stayed
       exact; cached 32-MiB crosscheck tracing showed one AOTriton attn_fwd family with 16 launches and
       16 x 314,572,800-byte allocation/free pairs retained under the lowered threshold"
+  - project: hipengine
+    status: default
+    date: 2026-12-27
+    result: "gfx1100 Qwen4-35B-A3B UD-IQ3_XXS on W7900: raising HSA_SCRATCH_SINGLE_LIMIT from
+      8 to 16 MiB stopped wide Q8_0 and FP16 prefill kernels from allocating scratch per launch.
+      512-token prefill 2,969 -> 3,313 tok/s; 32, 64 and 140 MiB add nothing (3,309-3,329). No
+      change at 64/512/2,048 tokens for Gemma 4 UD-Q4_K_XL, Qwen3.6-35B Q4_K_M/UD-Q4_K_M and
+      Qwen3.5-0.8B Q8_0/Q4_K_M. Costs 8 MiB VRAM per process. Scripts that called HIP before
+      hipEngine loaded escaped the limit."
 lineage:
   origin: "hipEngine gfx1100 scratch-reserve retention (commit 2026-08-15), documented in
     docs/ENVS.md, docs/RDNA3-TUNING-GUIDE.md section 7.3 and
@@ -48,83 +56,75 @@ lineage:
   confidence: high
   source_urls:
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/ENVS.md
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/RDNA3-TUNING-GUIDE.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/ENVS.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/BENCHMARK-HARNESS-NOTES.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/RDNA3-TUNING-GUIDE.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-scratch-limit-UbXs6uGA6INd.md
+    - https://github.com/shisa-ai/hipEngine/commit/af447f0fa7
 ---
 
 ## What it does
 
-The HIP runtime's single-dispatch scratch threshold can dominate whole-device memory for a large
-model even when no hot kernel needs that much scratch. On gfx1100 with ROCm 7.2.4, ROCr reserves
-140 MiB of single-dispatch scratch per process and GPU by default; dispatches above the threshold
-use a slower allocate-once path instead. hipEngine's only scratch-bearing dispatch is an AOTriton
-`attn_fwd` family that needs about 300 MiB of use-once scratch, so the 140 MiB reserve was unused.
+ROCr 7.2.4 reserves 140 MiB of scratch per process per GPU. A dispatch above the
+threshold allocates scratch for that launch and releases it afterward. Lowering the
+reserve saves VRAM until a frequently launched kernel crosses the threshold.
 
-Lowering the threshold to 8 MiB before the HIP runtime loads releases the 132 MiB runtime reserve
-per process. Measured whole-device process peak deltas fell 128.6-131.1 MiB, with no arithmetic or
-tracked-allocation change and throughput medians moving at most 0.235%.
+In hipEngine's first trace, only AOTriton `attn_fwd` needed scratch. Its 300 MiB
+request exceeded even the stock limit. Later, wide Qwen4 prefill kernels needed more
+than 8 MiB but fit within 16 MiB. This changed the cost of lowering the limit.
 
 ## How it works
 
-**Set the variable before `libamdhip64` loads.** Process setup in the backend metadata applies
-`HSA_SCRATCH_SINGLE_LIMIT=8388608` only for homogeneous recognized gfx1100 processes. An explicit
-user value always wins, and mixed recognized-architecture processes receive no backend-local
-default. For an upstream-default rollback set `146800640` (140 MiB). Artifacts must record the
-variable's value, because the reserve changes whole-device memory without changing tracked
-allocator bytes.
+**Set the variable before `libamdhip64` loads.** hipEngine sets
+`HSA_SCRATCH_SINGLE_LIMIT=16777216` only when all recognized devices are gfx1100
+and the user has not set a value. Set `146800640` to restore ROCr's 140 MiB default.
 
-**Confirm which kernels use scratch.** A cached `rocprofv3 --kernel-trace --scratch-memory-trace`
-run identifies the scratch-bearing family and its per-thread request and allocation size. The
-retained artifact records a 32-MiB crosscheck trace: it retained the same 16 launches of the
-AOTriton `attn_fwd` family, each requesting 3,200 bytes/thread and producing a
-314,572,800-byte allocation/free pair. The artifact has no 8-MiB trace record, so label this as
-the 32-MiB crosscheck rather than claiming an 8-MiB trace; the 300 MiB request is above both
-thresholds, and the retained decision keeps the allocate-once path.
+**Trace allocations per launch.** Run `rocprofv3 --kernel-trace --scratch-memory-trace`
+and match each allocation/free pair to its kernel. The saved trace used a 32 MiB
+threshold, not 8 MiB. Each of 16 `attn_fwd` launches requested 3,200 bytes per thread
+and allocated and freed 314,572,800 bytes.
 
-**Measure whole-device memory and throughput together.** Tracked allocator bytes do not include
-the runtime reserve, so compare clean process whole-device peaks (and keep tracked, HIP-sampled
-and whole-device scopes labeled separately). Run same-host A/B with fresh paired controls because
-whole-device deltas can be smaller than run-to-run noise; verify logits are finite and generated
-IDs exact.
-
-## Why it fits the hardware and the model
-
-Large quantized models on a 48 GiB W7900 run close to the memory ceiling, and the reserve is
-charged per process per GPU regardless of whether the engine uses it. The only large-scratch
-dispatch is a prefill attention kernel whose use-once allocation is larger than either threshold,
-so a threshold below its request does not change that kernel's allocation strategy. The default
-is architecture-scoped because the scratch census and runtime behavior were measured on gfx1100;
-applying it to gfx1151 or a mixed-architecture process would be an unmeasured change.
+**Measure whole-device peaks.** The engine's allocator does not count the runtime
+reserve. Compare fresh processes on the same host, record the threshold and check
+throughput and generated IDs alongside peak VRAM.
 
 ## Results
 
-Clean RX 7900 XTX runs with the final 8 MiB threshold reported prefill
-973.457/1008.193/987.573/819.468 tok/s and decode 33.521/34.480/31.382/29.369 tok/s at
-512/1K/4K/8K. Relative to the upstream-default controls, every throughput median moved at most
-0.235%, tracked bytes were identical, whole-device process deltas fell
-130.180/131.070/131.055/128.641 MiB, and all logits were finite with exact IDs. A clean W7900
-4K/128 run moved prefill 883.024 to 884.762 tok/s (+0.197%) and decode 26.545 to 26.517 tok/s
-(-0.106%), with whole-device process delta falling 16.776783 to 16.648766 GiB (-131.090 MiB) and
-exact IDs. The 32-MiB crosscheck trace's kernel sums moved +0.099% versus the upstream-default
-control. The retained artifact is `benchmarks/results/2026-08-15-gfx1100-rocr-scratch-reserve-retained.json`.
+In the [original 8 MiB test](https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/BENCHMARK-HARNESS-NOTES.md)
+on the RX 7900 XTX, throughput medians changed by at most 0.235%. Tracked bytes and
+output IDs matched. Whole-device peaks fell by 128.641–131.070 MiB.
+
+| Prompt tokens | Prefill (tok/s) | Decode (tok/s) | Peak reduction (MiB) |
+|---:|---:|---:|---:|
+| 512 | 973.457 | 33.521 | 130.180 |
+| 1K | 1008.193 | 34.480 | 131.070 |
+| 4K | 987.573 | 31.382 | 131.055 |
+| 8K | 819.468 | 29.369 | 128.641 |
+
+On the W7900 at 4K input and 128 output tokens, prefill changed from 883.024 to
+884.762 tok/s (+0.197%) and decode from 26.545 to 26.517 tok/s (−0.106%). The
+whole-device process delta fell from 16.776783 to 16.648766 GiB (−131.090 MiB).
+The results are in `benchmarks/results/2026-08-15-gfx1100-rocr-scratch-reserve-retained.json`.
+
+The [December 27 test](https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-scratch-limit-UbXs6uGA6INd.md)
+compared 8 and 16 MiB on the W7900. For Qwen4-35B-A3B UD-IQ3_XXS,
+512-token prefill moved 2,969 -> 3,313 tok/s; 32/64/140 MiB produced 3,309-3,329 tok/s, within
+noise of 16 MiB. Five other models (Gemma 4 UD-Q4_K_XL, Qwen3.6-35B Q4_K_M and UD-Q4_K_M, and
+Qwen3.5-0.8B Q8_0 and Q4_K_M) showed no change at 64/512/2,048 tokens. The cost is 8 MiB of VRAM
+per process relative to the 8 MiB setting.
 
 ## Tradeoffs and pitfalls
 
-- This is a whole-device memory win, not a speed win; do not report it as throughput improvement.
-- The variable must be set before the HIP runtime loads. Setting it after `libamdhip64` is loaded
-  has no effect, and an explicit user value must not be overwritten.
-- Keep the setting architecture-scoped. Mixed recognized architectures get no default, and the
-  gfx1151 scratch census is different.
-- The exact threshold must cover any single-dispatch scratch the engine actually uses; verify with
-  a scratch-memory trace after changing kernels rather than assuming 8 MiB stays sufficient.
-- Whole-device memory parity with other engines remained open even after this change; the reserve
-  was one exact component, not the whole gap.
+- Scripts that call HIP before hipEngine initializes the process bypass its default.
+  Check the environment at library load time when comparing benchmark harnesses.
+- A trace of one model can miss kernels used by another. Include the widest prefill
+  projections in the trace before lowering the threshold on a new workload.
 
 <!-- BEGIN GENERATED REFERENCES -->
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/docs/ENVS.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/docs/RDNA3-TUNING-GUIDE.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/ENVS.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/BENCHMARK-HARNESS-NOTES.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/RDNA3-TUNING-GUIDE.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-scratch-limit-UbXs6uGA6INd.md>), [Citation 6](<https://github.com/shisa-ai/hipEngine/commit/af447f0fa7>)
 
 ## Related techniques
 

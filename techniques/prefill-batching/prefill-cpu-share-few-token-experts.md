@@ -11,6 +11,8 @@ summary: In a prefill chunk, give the CPU the host-resident experts that only a 
   compute and expert streaming run in parallel; in dsx this cut 60-token server turns from 1137 to
   738 ms.
 hardware:
+  - Radeon Pro W7900 (gfx1100)
+  - AMD Ryzen 9 5950X
   - 2x RTX 3090 (GPU0 x16 ~24.6 GB/s, GPU1 x4 3.3 GB/s)
   - i7-12700K + 128 GB DDR4-3200 (~42.4 GB/s measured)
   - consumer NVIDIA sm_60-sm_121 and AMD HIP gfx11/gfx12 (Strata)
@@ -22,6 +24,7 @@ model_features:
   - MoE with most experts in host RAM
   - Zipf-like routing within a chunk (many experts get 1-8 tokens)
 models:
+  - NemoChonk Nano 95B-A7B
   - DeepSeek-V4.1-Flash-1017
   - Qwen3.8-Flash-Next
 bottleneck: PCIe
@@ -50,18 +53,30 @@ projects:
     date: 2026-10-07
     result: "author: 512 tokens -28 to -34% and 1,000 tokens -20 to -26% prompt time (RTX 3060 / P100 /
       RTX 5070), mean KL 0.004; 2K-16K unchanged"
+  - project: hipengine
+    status: default
+    date: 2027-01-01
+    result: >-
+      W7900 limited to 23.6 GiB, PCIe 4.0 x8, 2,048 tokens: measuring the split at
+      load instead of using fixed costs raised prefill from 1,044 to 1,651 tok/s with
+      four CPU threads and 2,016 to 2,094 with 16 (medians of three).
 lineage:
   origin: Strata (Niko1221) shipped STRATA_PREFILL_CPU_SHARE on 2026-10-07; Basalt (jesdga95) has
     --prefill-cpu-share. dsx's version (2026-10-22) cites no source and may be independent, though
-    the project team ran Strata on the same the test machine box from 2026-10-03. qfnx's adaptive
+    the project team ran Strata on the same test machine from 2026-10-03. qfnx's adaptive
     split cites Basalt.
   credit:
+    - Tephra contributors (split used by hipEngine)
+    - shisa-ai/hipEngine contributors (load-time calibration)
     - Niko1221 / @coldniko (Strata)
     - jesdga95 (Basalt)
     - DSX Dev 1 (dsx Claude session)
     - qfnx engine agent
   confidence: medium
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/hipengine/runtime/nemochonk_residency.py
+    - https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-nemochonk-measured-split-JsSDHPmTx7el.md
+    - https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-nemochonk-prompt-cpu-split-hDRRMrSzNEyY.md
     - https://github.com/Niko1221/Strata
     - https://github.com/jesdga95/basalt
 ---
@@ -76,7 +91,22 @@ the CPU's time matches the link's, and both sides run at once.
 
 ## How it works
 
-**dsx (cost model, [revision omitted] and later).** For each layer of a chunk of at most `DSX_PREFILL_CPU_MAX_N` rows (default
+**Calibrate once at load (hipEngine).** Time a transfer and CPU inference for one
+expert with 1, 4 and 16 rows. Fit a fixed cost plus a cost per row. [Divide both by
+transfer time](https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/hipengine/runtime/nemochonk_residency.py) and round the ratios to coarse steps. This keeps timing noise from
+moving an expert across the split and changing the order of floating-point sums.
+The [NemoChonk split](https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-nemochonk-prompt-cpu-split-hDRRMrSzNEyY.md) applies above 64 tokens. Its [random calibration rows](https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-nemochonk-measured-split-JsSDHPmTx7el.md)
+underestimated sparsity: real prompts needed only 66–71% of the CPU time. The
+runtime multiplies the fitted CPU costs by 0.7 before rounding. Calibration added
+0.8 s to loading, or 1.6 s with one thread.
+
+**Keep the split independent of cache hits when the two devices round differently.**
+For each spilled bank, sort all routed experts by row count, including cached ones.
+Choose the cut that minimizes the slower of the CPU and transfer estimates, subject
+to the CPU row limit. Only then consult the cache to skip transfers. Otherwise the
+same prompt can produce different logits depending on the previous request.
+
+**dsx (cost model).** For each layer of a chunk of at most `DSX_PREFILL_CPU_MAX_N` rows (default
 512):
 
 1. Take the experts no GPU holds and sort them by token count, ascending.
@@ -149,6 +179,7 @@ experts are small, and the CPU's DRAM reads slow the copy engine, which reads th
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/hipengine/runtime/nemochonk_residency.py>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-nemochonk-measured-split-JsSDHPmTx7el.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-nemochonk-prompt-cpu-split-hDRRMrSzNEyY.md>)
 - [Niko1221/Strata](<https://github.com/Niko1221/Strata>)
 - [jesdga95/basalt](<https://github.com/jesdga95/basalt>)
 

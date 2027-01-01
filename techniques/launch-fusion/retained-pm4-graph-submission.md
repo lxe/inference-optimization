@@ -7,6 +7,7 @@ secondary_categories:
   - low-level-gpu
 summary: Inspect an already-captured HIP graph through public graph APIs, resolve each kernel's exact JIT DSO, HSACO metadata, kernargs and launch geometry, then lower the whole graph to one retained architecture-specific PM4 indirect buffer submitted as a single vendor-AQL packet on a persistent ROCr queue; on gfx1100 it beats HIP graph replay by 2.5-7.1% with exact tokens and state, while keeping HIP graph as the portable oracle and fallback.
 hardware:
+  - Radeon 8060S (gfx1151)
   - AMD Radeon Pro W7900 (gfx1100, 48 GB)
   - AMD Radeon RX 7900 XTX (gfx1100, 24 GB)
 hardware_features:
@@ -18,6 +19,8 @@ model_features:
   - GGUF quantized decode graphs with hundreds of kernel nodes
   - physical c1/c2/c4/c8 graph buckets
 models:
+  - Muse Glimmer 1.5 30B UD-Q4_K_XL
+  - Qwen4-35B-A3B
   - Qwen3.6-35B-A3B UD-Q4_K_M
   - Qwen3.8-27B Q4_K_M
 bottleneck: latency/launch
@@ -39,6 +42,20 @@ projects:
     status: opt-in
     date: 2026-08-08
     result: "first 627-node feasibility run 92.812 -> 100.357 tok/s (+8.13%) with bit-identical logits and KL 0.0; capture is expensive, so production default is scoped to measured replay windows above break-even"
+  - project: hipengine
+    status: default
+    date: 2026-12-27
+    result: >-
+      RX 7900 XTX Qwen4 UD-Q4_K_XL: restoring whole-step replay covered 541 of 542
+      steps, 89.4 -> 106.7 tok/s with identical IDs. On gfx1151, Qwen4 draft-check
+      replay plus context-sized scoring improved both paired runs at 437, 2,727 and
+      14,198 prompt tokens.
+  - project: hipengine
+    status: default
+    date: 2026-12-29
+    result: >-
+      Glimmer 1.5 on W7900, warm 16-row INT8 verification trees: HIP to retained PM4
+      reduced wall time from 50.320 to 49.936 s with 42/42 matching outputs.
 lineage:
   origin: Built in hipEngine as an in-tree replacement for the earlier external Redline PM4 transport; it uses native HIP graph capture as the description frontend and AMD's published vendor-AQL packet layout, with architecture-specific gfx1100 encoding owned in-tree.
   credit:
@@ -46,8 +63,17 @@ lineage:
     - AMD aqlprofile / ROCr public interfaces
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/fa65545ea1
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-29-glimmer-retained-h2QCITbfPnv9.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-glimmer-retained-draft-pm4-cmEX3cenAmuK.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-glimmer-retained-draft-hip-6JMW1ugUYMMs.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/runtime/muse_glimmer.py
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/PM4.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/PM4.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-qwen4-gfx1100-replay-restored-9g2af89eCXRF.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-check-replay-ihQTr9oPWOOs.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-replay-overlap-ltNhGCZ2U3Sn.md
+    - https://github.com/shisa-ai/hipEngine/commit/5320ddac03
 ---
 
 ## What it does
@@ -73,6 +99,26 @@ The measured win grows when the GPU is waiting on submission rather than math: t
 
 ## Results
 
+**Asynchronous uploads.** On the RX 7900 XTX, [enqueuing the
+per-step upload](https://github.com/shisa-ai/hipEngine/commit/5320ddac03) rather than waiting for the copy
+changed plain Qwen4 decode from 114.8 to 116.6 tok/s with 7,000 identical tokens. The
+following kernels were already ordered after the upload on the same stream.
+
+**Qwen4 draft checks on gfx1151.** hipEngine captured a graph on the eighth check
+of a given shape. It rounded the required block count up to a power of two. Scoring
+all blocks in a 131,072-token cache consumed 65 of the 69 ms saved. The server test
+used 256 outputs per prompt, two old/new pairs in opposite order and a 35 W power
+limit. The longest prompt used different text.
+
+| Prompt tokens | First pair (tok/s) | Second pair (tok/s) |
+|---:|---:|---:|
+| 437 | 38.2 → 41.8 | 38.9 → 47.3 |
+| 2,727 | 55.4 → 61.9 | 56.1 → 67.6 |
+| 14,198 | 28.7 → 34.8 | 29.0 → 36.9 |
+
+Replay matched individual launches bit for bit at 2–8 rows using FP32 block scores.
+The earlier implementation used FP16 scores.
+
 | Workload (W7900 / gfx1100) | HIP graph | Retained PM4 | Result |
 | --- | ---: | ---: | --- |
 | Qwen3.6-35B-A3B UD-Q4_K_M p512/d128, 627-node graph | 92.812 tok/s | 100.357 tok/s | +8.13%, exact logits/tokens |
@@ -85,6 +131,18 @@ A direct-AQL oracle that emits one architected AQL dispatch per node is slower t
 
 ## Tradeoffs and pitfalls
 
+- **Check queue space in packets, not graph nodes.** [Qwen4 verification graphs](https://github.com/shisa-ai/hipEngine/commit/fa65545ea1)
+  had 4,205–4,815 nodes on a 4,096-slot queue. One indirect-buffer packet still fits.
+  Check capacity before direct AQL submission, not when instantiating the graph for
+  either path.
+- **Count future replays.** For [Glimmer's INT8 verification tree](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-29-glimmer-retained-h2QCITbfPnv9.md)
+  on W7900, setup cost 82.3 ms and each replay saved 0.325 ms. The first 256 HIP launches
+  filter out short-lived graphs. They do not repay setup: the graph still needs about 254
+  PM4 replays **after** the switch.
+- **Time the drafter separately.** Capturing all 83 draft launches saved only 0.196% with
+  PM4 and 0.010% with HIP graphs on paired generation runs. Both fell below the campaign's
+  0.30% threshold, so the drafter stayed eager.
+
 - **Scoped default, not a global replacement.** The automatic package policy selects PM4 only for measured graph scopes and replay windows above conservative break-even thresholds (for the measured Qwen3.6 package, 160/64/96/80 steps for physical c1/c2/c4/c8). Short windows, unknown identities, multi-step tapes and unregistered architectures keep HIP graph.
 - **Fail closed before submit; fail stop after submit.** Unsupported nodes, metadata, hidden args, scratch, symbols, register state or target IDs reject instantiation. Once a PM4 executable has submitted, a timeout, queue error or generation mismatch quarantines that executable/context; it never silently runs a native shadow graph or retries after mutation.
 - **Capture-time optimization matters for short requests.** Inspection, DSO parsing and per-node HSA allocations dominated initial capture. Caching immutable kernel metadata by function pointer, slab-allocating kernargs and identity-checking DSO reuse brought cold capture close to HIP graph; see [pm4-capture-metadata-kernarg-slab](<./pm4-capture-metadata-kernarg-slab.md>).
@@ -95,7 +153,7 @@ A direct-AQL oracle that emits one architected AQL dispatch per node is slower t
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/PM4.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/fa65545ea1>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-29-glimmer-retained-h2QCITbfPnv9.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-glimmer-retained-draft-pm4-cmEX3cenAmuK.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-glimmer-retained-draft-hip-6JMW1ugUYMMs.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/runtime/muse_glimmer.py>), [Citation 6](<https://github.com/shisa-ai/hipEngine>), [Citation 7](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/PM4.md>), [Citation 8](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-qwen4-gfx1100-replay-restored-9g2af89eCXRF.md>), [Citation 9](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-check-replay-ihQTr9oPWOOs.md>), [Citation 10](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-replay-overlap-ltNhGCZ2U3Sn.md>), [Citation 11](<https://github.com/shisa-ai/hipEngine/commit/5320ddac03>)
 
 ## Related techniques
 

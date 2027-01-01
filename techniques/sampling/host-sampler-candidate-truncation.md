@@ -9,8 +9,10 @@ secondary_categories:
 summary: "Keep a CPU sampler cheap by never sorting the full vocabulary: use partial selection
   (select_nth) for top-k and nucleus candidates, consider only tokens whose temperature-scaled logit
   is within 30 of the max (under 1.2e-8 of the mass over 129K tokens), copy every session's verify
-  logits in one D2H per step, and sample sessions on parallel threads."
+  logits in one D2H per step, and sample sessions on parallel threads. For exact top log
+  probabilities, limit the sort but keep the full normalization sum."
 hardware:
+  - AMD Ryzen 9 5950X
   - AMD Instinct MI325X (gfx942) host
   - RTX 3090 (sm_86) + i7-12700K AVX-VNNI
   - 128 GB DDR4-3200
@@ -20,9 +22,11 @@ model_features:
   - large vocab 129,280
   - speculative verify rows
 models:
+  - NemoChonk Nano 95B-A7B
   - DeepSeek-V4.1-Flash-1017
 bottleneck: latency/launch
 related:
+  - shortlist-sampling-with-tail-mass-bounds
   - gpu-sampling-ids-only-readback
   - exact-speculative-rejection-sampling
   - sort-free-small-k-topk-multiblock-softmax
@@ -38,14 +42,24 @@ projects:
     date: 2026-10-23
     result: "MI325X, 8 concurrent sampled rewrites (T 0.6 / top-p 0.95): 435-482 -> 580-644 tok/s total,
       step 67-78 -> 48-65 ms, acceptance unchanged (0.67-0.73)"
+  - project: hipengine
+    status: default
+    date: 2027-01-02
+    result: >-
+      Ryzen 9 5950X, 96 NemoChonk Nano rows of 262,144 logits: greedy selection
+      with three top log probabilities fell from 25.1 to 5.2 ms per row on average.
+      This timed select_token alone, not whole-model inference.
 lineage:
   origin: Original to dsx (project contributors sessions). Partial selection instead of sorting is a
     standard algorithmic move; the 30-unit cutoff and its mass bound are dsx's own, stated in the
     commit and code comment.
   credit:
+    - shisa-ai/hipEngine contributors
     - project contributors (dsx sessions)
   confidence: high
-  source_urls: []
+  source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-host-sampling-sorts-Jh9EZYBhyX6V.md
+    - https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/hipengine/generation/sampling.py
 ---
 
 ## What it does
@@ -58,7 +72,12 @@ and batch the copy while parallelizing the per-session decisions.
 
 ## How it works
 
-**Candidate cutoff.** For temperature T, compute the row max `mx` (ignoring NaN) and keep only tokens with
+**Top log probabilities without a full sort.** [hipEngine](https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/hipengine/generation/sampling.py) normalizes over all finite
+logits but partitions scores to find the kth largest. Include every tie at the cutoff,
+sort those candidates by descending score then ascending token ID, and return the
+first k. Taking an arbitrary k from the partition can discard the winning tie.
+
+**Candidate cutoff (dsx).** For temperature T, compute the row max `mx` (ignoring NaN) and keep only tokens with
 `l >= mx - 30 * T`, i.e. whose temperature-scaled logit is within 30 of the top one. Each excluded token has weight
 below e^-30 (about 9.4e-14) relative to the top token, so all excluded tokens together hold less than
 129,280 x 9.4e-14, about 1.2e-8, of the mass. Weights are `exp((l - mx) / T)` in f64 for the survivors only.
@@ -94,11 +113,18 @@ host's many cores.
 | 30*T cutoff + one copy + parallel sessions ([revision omitted]) | MI325X, 8 concurrent sampled code rewrites, T 0.6 / top-p 0.95, prompt-lookup speculation | total 435-482 -> 580-644 tok/s; step 67-78 -> 48-65 ms; acceptance 0.67-0.73 before and after; host sampling ~1/3 of the step -> ~2% |
 | Partial top-k selection ([revision omitted]) | RTX 3090 + 12700K | unmeasured separately |
 
+[For flat distributions](https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-host-sampling-sorts-Jh9EZYBhyX6V.md), hipEngine doubled the target group size from 1,024 to
+2,048 and so on. Each group requires another sum over the candidates seen so far.
+At temperature 2 and top-p 0.95, mean host selection time fell from 109.5 to 31.1 ms
+per row. At temperatures up to 1 without top log probabilities it stayed at 2.2 ms.
+
 ## Tradeoffs and pitfalls
 
 - The cutoff makes the sampled distribution differ from exact softmax by at most ~1.2e-8 of the mass at this vocab
   size; scale the bound with vocabulary size if you reuse it (248K tokens gives ~2.3e-8).
 - NaN logits must be filtered before the max; dsx skips them for the max and returns greedy if the max is not finite.
+- To avoid discarding the tail, [bound its mass](<./shortlist-sampling-with-tail-mass-bounds.md>)
+  and fetch the full row when the omitted tokens could change the draw.
 - Truncation does not fix the copy itself. Moving sampling to the GPU ([gpu-sampling-ids-only-readback](<./gpu-sampling-ids-only-readback.md>)) removes it, and
   dsx later did that for eligible requests.
 - An earlier variant (rayon for host work) shared cores with the spinning expert pool; the same [revision omitted] commit moved
@@ -107,8 +133,13 @@ host's many cores.
 
 <!-- BEGIN GENERATED REFERENCES -->
 
+## References
+
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-host-sampling-sorts-Jh9EZYBhyX6V.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/hipengine/generation/sampling.py>)
+
 ## Related techniques
 
+- [Sample from a GPU shortlist with bounds on the omitted probability mass](<./shortlist-sampling-with-tail-mass-bounds.md>)
 - [On-GPU sampling/argmax/top-k so only token ids or small candidate sets cross PCIe](<./gpu-sampling-ids-only-readback.md>)
 - [Exact speculative sampling (min(1,p/q) accept, residual resample)](<./exact-speculative-rejection-sampling.md>)
 - [Sort-free small-k top-k/top-p sampler with multi-block vocabulary softmax](<./sort-free-small-k-topk-multiblock-softmax.md>)

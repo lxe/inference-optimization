@@ -14,14 +14,15 @@ hardware:
 hardware_features:
   - paged KVLiveSpans store with copy-on-write pages and refcounts
   - shared radix prefix entries
-  - per-slot MTP state and batched target verify up to 8 rows
+  - per-slot MTP state and batched verification
 model_features:
   - model-attached MTP draft head
   - 8 resident request slots
-  - explicit MTP serving (automatic promotion gated on serving evidence)
+  - explicit batched MTP and width-limited automatic drafting
   - shared-prefix speculative requests
 models:
   - NemoChonk-Nano-95B-A7B-Preview (gfx1151)
+  - NemoChonk Flash 422B-A24B ternary GGUF (gfx1151)
 bottleneck: serving throughput
 related:
   - speculative-state-in-prefix-cache
@@ -29,17 +30,32 @@ related:
   - batched-kv-only-mtp-prompt-priming
   - hybrid-prefix-cache-periodic-state-anchors
   - width-aware-adaptive-mtp-policy
+  - shared-verify-rows-across-requests
   - reusable-target-verify-graph-device-accept-commit
   - stable-slots-dense-execution-rows
 projects:
   - project: hipengine
     status: default
     date: 2026-12-18
-    result: "gfx1151 NemoChonk real checkpoint, W8/FP8 default, 64-token prompts, 32 decode tokens, SubmitPollTextGenerator capacity 8: AR aggregate 26.99 / 41.28 / 62.74 / 81.26 tok/s at capacity 1/2/4/8; adaptive MTP (all drafts accepted) 53.07 / 73.17 / 90.21 / 96.71 tok/s; eight distinct prompts MTP 59.83 vs AR 74.34 tok/s with 179/213 drafts accepted (84.0%), so automatic MTP remains off; batched MTP matched AR IDs at every capacity and variable budget"
+    result: "gfx1151 NemoChonk real checkpoint, W8/FP8 default, 64-token prompts, 32 decode tokens, SubmitPollTextGenerator capacity 8: AR aggregate 26.99 / 41.28 / 62.74 / 81.26 tok/s at capacity 1/2/4/8; adaptive MTP (all drafts accepted) 53.07 / 73.17 / 90.21 / 96.71 tok/s; eight distinct prompts MTP 59.83 vs AR 74.34 tok/s with 179/213 drafts accepted (84.0%), so automatic MTP was off in this run; batched MTP matched AR IDs at every capacity and variable budget"
   - project: hipengine
     status: default
     date: 2026-12-18
     result: "gfx1151 NemoChonk 520-token prompt: AR prefix reuse 2.241 s fresh -> 0.139 s reusing 512 tokens (16.1x); MTP prefix reuse 2.343 -> 0.158 s (14.8x) with hidden rows and MTP KV pages restored, identical greedy IDs/text, prefilled 8 tokens, tiny-fixture MTP forward tokens 520 -> 9"
+  - project: hipengine
+    status: superseded
+    date: 2026-12-29
+    result: >-
+      gfx1151 NemoChonk Nano: automatically draft a lone eligible greedy request, then
+      switch to the plain batch when another arrives. Across 45 serial tasks at low
+      reasoning, elapsed time fell from 1,107 to 979 s with identical text. At width two,
+      explicit drafting lost to plain decoding (32.5 vs 43.1 tok/s).
+  - project: hipengine
+    status: default
+    date: 2026-12-30
+    result: >-
+      NemoChonk Nano on gfx1151, steady prose with 192 output tokens: drafting versus plain
+      ran at 98.4 versus 90.7 tok/s with three requests and 104.1 versus 106.0 with four.
 lineage:
   origin: Original to shisa-ai/hipEngine's NemoChonk gfx1151 serving work; it combines a paged
     KVLiveSpans target/draft store, per-slot MTP state, batched draft/verify scheduling, and
@@ -48,10 +64,15 @@ lineage:
     - shisa-ai/hipEngine contributors
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/67c74d4f6a
+    - https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/hipengine/generation/nemochonk.py
+    - https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/docs/MTP-SERVING.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-nemochonk-one-shared-check-uz7RxMBoSZA7.md
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/nemochonk_device.py
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/generation/nemochonk.py
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/model-cards/MODEL-NEMOCHONK.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/runtime/nemochonk_device.py
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/generation/nemochonk.py
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/model-cards/MODEL-NEMOCHONK.md
+    - https://github.com/shisa-ai/hipEngine/commit/f9189fa8fb
 ---
 
 ## What it does
@@ -71,19 +92,24 @@ the root token.
   tables, reference counts, copy-on-write and LRU prefix retention/eviction. Target and MTP
   sparse MQA/indexer kernels consume the paged layout, and shared prefix save/match/restore works
   across slots and sessions without a session key.
-- **Per-slot MTP state and batching.** Each resident slot owns its MTP state. Explicit MTP runs a
-  batched draft head, update and target-verify path across up to eight rows; exact verification
-  batches of eight or more tokens route through sorted MXFP4 experts and 16-row W8 dense chunks,
-  while the logit/verify row capacity is raised to 32. The serving declaration advertises
-  `max_group_rows=8` under `nemochonk_mtp_bf16_batched_chain`.
+- **Separate resident slots from verification rows.** Eight slots can hold explicit MTP
+  requests. Each request needs one target row before any drafts fit. The [shared check](<./shared-verify-rows-across-requests.md>)
+  has eight rows on Nano and up to 32 on ternary Flash.
 - **Speculative prefix checkpoints.** A prefix entry saved by a speculative request stores target
   state, paged KV pages, target hidden rows and MTP KV pages/position. Restoring it skips the
   shared target prefill, lets the drafter be primed from restored hidden rows, and advances MTP
   prefill incrementally over only the suffix. AR-only entries are skipped by speculative rows
-  because they have no hidden prefix.
-- **Capacity and policy.** Automatic MTP promotion stays off because distinct prompts at width 8
-  can make MTP trail AR; explicit MTP is admitted up to eight rows. Counters and observability
-  report `hidden_entries` and `mtp_entries` so route use is verified rather than inferred.
+  because they have no hidden prefix. Check `hidden_entries` and `mtp_entries` to confirm
+  that the cache retained both kinds of state.
+- **Pause automatic drafting under load.** Count occupied slots, not queued requests.
+  Above three on Nano or four on ternary Flash, eligible automatic requests decode
+  normally until enough slots free up. Explicit requests can still draft.
+- **Catch up without sampling twice.** While paused, [save each delivered token](https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/hipengine/generation/nemochonk.py)
+  with the target hidden row that predicted it. Before the buffer overflows, feed the
+  batch through the draft head without computing logits. On resume, consume the remaining
+  pairs and check that the head has reached the target position. The last delivered
+  token is the next verification root, not another output. Release the buffer even if
+  the request finishes while paused.
 
 ## Why it fits the hardware and the model
 
@@ -92,10 +118,18 @@ radix pages let concurrent rows reuse a common prefix without duplicating pages,
 MTP state keeps batched draft/verify independent. Retaining hidden rows and MTP KV pages matters
 for speculative serving because re-prefilling the drafter over a shared 512-token prefix costs
 more than the suffix itself; the 14.8x reuse reduction came from removing that repeated work.
-The negative distinct-prompt result is part of the design: automatic promotion waits for serving
-evidence rather than assuming all-accepted capacity throughput generalizes.
+All-accepted throughput is a capacity test. Real prompts can raise rejection costs enough
+that even a two-row speculative batch loses to ordinary autoregressive decoding.
 
 ## Results
+
+In the [pause and resume test](https://github.com/shisa-ai/hipEngine/commit/67c74d4f6a), the surviving requests each delivered
+25 verified tokens after 11 plain ones. No slot retained draft pages after the batch.
+
+The [December 29 Nano policy](https://github.com/shisa-ai/hipEngine/commit/f9189fa8fb) drafted only for a lone eligible greedy request
+and switched to plain decoding when another arrived. In that comparison, 40 of 45 serial tasks ran faster and five slower
+(by at most 9%). With two or three simultaneous requests, automatic mode matched plain
+decode at 43 and 47 tok/s. The earlier capacity measurements below exercise explicit MTP.
 
 | Measurement (gfx1151, NemoChonk real checkpoint, capacity 8) | Result |
 |---|---:|
@@ -106,6 +140,10 @@ evidence rather than assuming all-accepted capacity throughput generalizes.
 | 520-token MTP prefix reuse | 2.343 s fresh -> 0.158 s (14.8x) |
 | Tiny-fixture MTP forward tokens on reuse | 520 -> 9 |
 
+The original `nemochonk_mtp_bf16_batched_chain` advertised `max_group_rows=8` but
+reserved space for 32 verification rows. Exact checks of eight or more tokens used
+sorted MXFP4 experts and 16-row W8 dense chunks.
+
 Batched MTP matched AR token IDs at every capacity and variable budget. Grouped vs sorted
 exact-verify logits on a 32-row batch had max abs diff 0.0 and 32/32 argmax. HTTP width-8 checks
 covered startup, non-streaming, streaming, 4/8 concurrent AR, 8 concurrent explicit MTP, sampled
@@ -114,7 +152,7 @@ MTP, stateful session prefix reuse and `/v1/models` reporting the batched MTP de
 ## Tradeoffs and pitfalls
 
 - **All-accepted throughput is not serving throughput.** Distinct prompts at width 8 made MTP
-  trail AR; keep automatic promotion gated on retained serving-evidence rows.
+  trail AR even when the all-accepted test favored drafting.
 - **Prefix entries must preserve hidden and MTP state together.** An AR-only entry has no hidden
   prefix; restoring a partial entry would silently re-prime or corrupt speculative state. Preserve
   an existing hidden entry when an AR request saves the same tokens.
@@ -128,7 +166,7 @@ MTP, stateful session prefix reuse and `/v1/models` reporting the batched MTP de
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/nemochonk_device.py>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/generation/nemochonk.py>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/main/docs/model-cards/MODEL-NEMOCHONK.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/67c74d4f6a>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/hipengine/generation/nemochonk.py>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/docs/MTP-SERVING.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-nemochonk-one-shared-check-uz7RxMBoSZA7.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/runtime/nemochonk_device.py>), [Citation 7](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/generation/nemochonk.py>), [Citation 8](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/model-cards/MODEL-NEMOCHONK.md>), [Citation 9](<https://github.com/shisa-ai/hipEngine/commit/f9189fa8fb>)
 
 ## Related techniques
 
@@ -137,6 +175,7 @@ MTP, stateful session prefix reuse and `/v1/models` reporting the batched MTP de
 - [Batched KV-only MTP prompt priming](<./batched-kv-only-mtp-prompt-priming.md>)
 - [Hybrid-model prefix cache with recurrent-state snapshots at periodic block boundaries](<../kv-cache/hybrid-prefix-cache-periodic-state-anchors.md>)
 - [Width-aware adaptive MTP depth policy with batch synchronization and sticky AR fallback](<./width-aware-adaptive-mtp-policy.md>)
+- [Allocating one draft check across several requests](<./shared-verify-rows-across-requests.md>)
 - [Reusable target-verification graph with device-side accept and selected-state commit](<./reusable-target-verify-graph-device-accept-commit.md>)
 - [Stable scheduler slots with dense execution rows in certified physical buckets](<../serving-system/stable-slots-dense-execution-rows.md>)
 

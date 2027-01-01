@@ -41,6 +41,7 @@ related:
   - in-graph-verify-truncation-moe-masking
   - dspark-builtin-block-draft-layers
   - verify-on-multitoken-decode-kernels
+  - shared-verify-rows-across-requests
 projects:
   - project: dsx
     status: planned
@@ -148,7 +149,9 @@ prose) and the union cost is the dominant term.
 
 ## Results
 
-No project has shipped the full per-step cost model. Recorded measurements and estimates:
+hipEngine ships a version for several requests in one pass; see
+[shared-verify-rows-across-requests](<./shared-verify-rows-across-requests.md>). Other recorded
+measurements and estimates:
 
 | Source | Conditions | Result |
 |---|---|---|
@@ -204,5 +207,6 @@ No project has shipped the full per-step cost model. Recorded measurements and e
 - [Adaptive verify truncation inside a fixed-width CUDA graph via MoE routing masking](<./in-graph-verify-truncation-moe-masking.md>)
 - [DeepSeek DSpark built-in draft layers for speculative decoding](<./dspark-builtin-block-draft-layers.md>)
 - [Speculative verify through multi-token decode kernels with a cost gate](<./verify-on-multitoken-decode-kernels.md>)
+- [Allocating one draft check across several requests](<./shared-verify-rows-across-requests.md>)
 
 <!-- END GENERATED REFERENCES -->

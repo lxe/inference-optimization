@@ -11,6 +11,7 @@ summary: A captured CUDA graph holds raw pointers to every buffer it touched, in
   per-forward values computed during eager warm-up, and test every patch with graphs on and off on
   identical inputs.
 hardware:
+  - Radeon 8060S (gfx1151)
   - H200 (sm_90a)
   - H200 SXM 8x NVLink node
 hardware_features:
@@ -19,6 +20,8 @@ hardware_features:
   - cuBLAS workspace
 model_features: []
 models:
+  - Qwen4-35B-A3B
+  - Qwen3.8-27B Q4_K_M
   - Muse Spark challenge model
   - Muse Spark Open 816B-A42B NVFP4 + DFlash2 drafter
 bottleneck: other
@@ -42,14 +45,23 @@ projects:
     result: "root-caused two crash classes: a reallocated SP collective-GEMM workspace read after free
       on replay, and a fused verify attention that replayed warm-up sequence lengths (diverged at
       token 1-3 with graphs on, correct with graphs off)"
+  - project: hipengine
+    status: default
+    date: 2026-12-29
+    result: >-
+      Qwen3.8-27B MTP on gfx1151, repeated list with copies: recapturing after buffer
+      replacement restored longer checks and raised throughput from 39.3 to 53.6 tok/s.
 lineage:
   origin: original to the project's Muse teams (lessons from their own crashes); the underlying
     behavior is documented CUDA graph semantics (pointers are baked in at capture)
   credit:
+    - shisa-ai/hipEngine contributors (HIP graph buffer lifetime)
     - Muse kernel team (bf16proj harness)
     - Muse serving team (Dev A dev-bench subagent; Supervisor lesson 87)
   confidence: high
-  source_urls: []
+  source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/88db0513d2
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-29-qwen-mtp-graph-per-context-igiu5MjGPTYi.md
 ---
 
 ## What it does
@@ -106,6 +118,15 @@ likely cause but did not confirm it.
 
 ## Tradeoffs and pitfalls
 
+- **Test narrow → wide → narrow replay.** A wider [Qwen4 graph](https://github.com/shisa-ai/hipEngine/commit/88db0513d2)
+  replaced a Q5_K scratch buffer. The two-row graph kept writing to the old address. The
+  fault appeared in a later prompt after another allocation reused it. Allocate scratch for
+  the maximum supported width before capturing the first graph and prohibit growth.
+- **If bindings must change, recapture.** Include buffer identity in the eligibility check,
+  even at the same shape. On [Qwen3.8-27B](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-29-qwen-mtp-graph-per-context-igiu5MjGPTYi.md),
+  replacement silently disabled longer speculative checks. Assert replay counts as well as
+  output equality.
+
 The same class of bug showed up in other the project team engines; each is documented on its own page:
 
 - A stale captured graph crashed a later batched eval on dsx's AMD engine (`DSXA_BGRAPH`); `new_batch` now clears
@@ -121,6 +142,10 @@ The same class of bug showed up in other the project team engines; each is docum
   ([graph-capturable-device-side-params](<./graph-capturable-device-side-params.md>)).
 
 <!-- BEGIN GENERATED REFERENCES -->
+
+## References
+
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/88db0513d2>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-29-qwen-mtp-graph-per-context-igiu5MjGPTYi.md>)
 
 ## Related techniques
 

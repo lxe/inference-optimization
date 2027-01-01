@@ -10,6 +10,7 @@ summary: Store each BF16 weight as its raw low byte plus a 4-bit index into a pe
   per weight in registers, so weight-bound small-T projections read 25% fewer bytes with
   bit-identical results.
 hardware:
+  - Radeon 8060S (gfx1151)
   - H200 (sm_90a)
 hardware_features:
   - PRMT byte permute
@@ -21,6 +22,7 @@ model_features:
   - BF16 weights whose exponents cluster (entropy 10.46 bits per weight; 4-bit exponent window
     covers 99.993%)
 models:
+  - Tiny dense Llama BF16 (integration fixture)
   - Muse Spark challenge model (Muse Spark Open 816B-A42B, BF16 dense projections)
 bottleneck: memory bandwidth
 related:
@@ -51,6 +53,13 @@ projects:
     date: 2026-11-04
     result: "raw 37.75 MB BF16 scalar QKV vs compressed 28.31 MB at full decode-1: raw loses
       .838/.833/.834 (+2.144-2.216 us); raw O1/U1 -.66/-.65% d1"
+  - project: hipengine
+    status: adopted
+    date: 2026-12-21
+    result: >-
+      gfx1151 synthetic BF16 GEMV, one row, 256 threads and two exceptions:
+      4,096 × 11,008 0.3975 -> 0.3649 ms; 8,192 × 8,192 0.5905 -> 0.5000 ms.
+      All 65,536 BF16 bit patterns round-tripped. The loader kept a BF16 shadow.
 lineage:
   origin: "Built independently by our Muse team (fixed 12-bit code in a GEMV at m <= 32, Muse Spark
     Dev 5's format, running by 2026-10-23) and by vjeux in the public okc-2026 repo (window-based
@@ -58,6 +67,7 @@ lineage:
     adopted. Close relatives: Cloudflare Unweight's palette format; DFloat11 measured the exponent
     entropy of real LLMs."
   credit:
+    - shisa-ai/hipEngine contributors (gfx1151 adaptation)
     - Muse Spark Dev 5
     - SASS GEMM session
     - Codex Dev 1 and swarm dev5 (codec11)
@@ -69,6 +79,8 @@ lineage:
     - DFloat11 authors (Zhang et al.)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/f2c9a87c65
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md
     - https://arxiv.org/abs/2504.11651
     - https://blog.cloudflare.com/unweight-tensor-compression
     - https://github.com/HPMLL/ZipServ_ASPLOS26
@@ -146,6 +158,14 @@ became 489 together, not 286.
 
 ## Results
 
+**When to fall back.** The [gfx1151 implementation](https://github.com/shisa-ai/hipEngine/commit/f2c9a87c65)
+uses a bitmap to skip exception-free chunks and patches exceptional values in registers
+before multiplication. The synthetic speed ratio fell from 1.09× at 0.05% escapes to
+0.983× at 0.1% and 0.918× at 0.4%. The loader rejects matrices above 0.05%. It retains
+BF16 for wide prefill and strict execution, so this trades extra resident memory for
+less read traffic at one to four rows. Tiny Llama exercised dispatch; no production
+Llama end-to-end speedup was measured.
+
 | Test (H200, judge-scale us) | Result |
 |---|---|
 | Small m at the 12-bit floor (alygg77's derivative of vjeux) | qkv m1 8.83 vs 8.75 floor, o m1 5.24 vs 5.34, pooler m1 13.36 vs 13.54 |
@@ -188,6 +208,7 @@ Per-tile exponent bases gained nothing. Hopper's generic memory compression on t
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/f2c9a87c65>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md>)
 - [70% Size, 100% Accuracy: Lossless LLM Compression for Efficient GPU Inference via Dynamic-Length Float (DFloat11)](<https://arxiv.org/abs/2504.11651>)
 - [Unweight: how we compressed an LLM 22% without sacrificing quality](<https://blog.cloudflare.com/unweight-tensor-compression>)
 - [HPMLL/ZipServ_ASPLOS26](<https://github.com/HPMLL/ZipServ_ASPLOS26>)

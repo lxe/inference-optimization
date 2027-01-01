@@ -11,6 +11,7 @@ summary: Replace resident GGUF K-quant and Q8_0 weights at load with 16-output-c
   so one weight copy serves coalesced rows=1 GEMV decode and later WMMA prefill without a
   duplicate raw copy.
 hardware:
+  - Radeon 8060S (gfx1151)
   - AMD Radeon RX 7900 XTX (gfx1100, 24 GiB-class)
   - AMD Radeon PRO W7900 (gfx1100)
 hardware_features:
@@ -25,9 +26,12 @@ model_features:
   - 30 linear-attention layers and 10 full-attention layers
   - Q6_K lm-head
 models:
+  - NemoChonk Flash 422B (ternary GGUF, head benchmark)
   - Qwen3.6-35B-A3B
 bottleneck: memory bandwidth
 related:
+  - ternary-g128-gguf-kernels
+  - iq-window-unpack-and-transient-fp16-prefill
   - tiled-gguf-mma-layout
   - sm52-in-place-per-row-planar-q6k-q8-0
   - q6k-q5k-plane-reorder-gemv
@@ -38,6 +42,7 @@ related:
   - multi-token-gemv-weight-reuse
   - fast-load-time-weight-repack
   - gguf-native-block-decoders
+  - lossless-uniform-q4k-compact-layout
 projects:
   - project: hipengine
     status: default
@@ -47,6 +52,14 @@ projects:
       adding T16 WMMA prefill kernels took 512/0 prefill 506.363 -> 1900.231 tok/s at
       98.250 decode and 21.343 GiB tracked peak; later retained Q4_K_M baseline was
       2307.515 prefill / 125.095 decode at 22.487 GiB tracked peak."
+  - project: hipengine
+    status: default
+    date: 2026-12-24
+    result: >-
+      gfx1151 NemoChonk Flash shapes, random weights: one Q6_K T16 output head replaced
+      raw Q6_K, BF16 and a 5-bit greedy screen. 1 row 8.4 -> 5.4 ms, 4 rows 11.4 -> 5.9,
+      8 rows 13.6 -> 9.0; 5-block decode 14.2 -> 11.3 ms. Estimated savings 3.9 GB from
+      tensor sizes. The embedding stays in raw Q6_K.
 lineage:
   origin: Original to shisa-ai/hipEngine's May 2026 T16 decode-repack design. It applies the
     general load-time reorder idea used by Marlin-style tiled GGUF layouts and planar GGUF
@@ -57,10 +70,12 @@ lineage:
     - ggml / llama.cpp authors (GGUF K-quant and Q8_0 block formats)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-24-nemochonk-q6k-head-rMIGkoB0L0y8.md
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/GGUF_DECODE_REPACK.md
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/TUNING-gguf.md
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/KERNELS.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/GGUF_DECODE_REPACK.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/TUNING-gguf.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/KERNELS.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-24-nemochonk-t16-head-4tF5DuYdgoKP.md
 ---
 
 ## What it does
@@ -170,6 +185,11 @@ that costs 0.46 GiB and serves both decode and prefill is the trade that makes t
 
 ## Results
 
+On gfx1151, the [NemoChonk Flash head experiment](https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-24-nemochonk-t16-head-4tF5DuYdgoKP.md)
+used a 262,144 × 5,632 matrix. Raw Q6_K helped at one and four rows but lost to BF16
+at eight (18.8 vs 13.6 ms). A single tiled copy won at all three widths. The memory
+estimate counts the representations it replaced, not a measured process peak.
+
 Measurements below are for Qwen3.6-35B-A3B UD-Q4_K_M on a local RX 7900 XTX (gfx1100,
 24 GiB-class) with 512-token prompts and 128 decode tokens, graph-replay decode, unless stated
 otherwise. The W7900 target was not rerun for the early T16 decode artifacts.
@@ -269,10 +289,12 @@ not T16 alone; they show the retained production point built on the T16 resident
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/GGUF_DECODE_REPACK.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/TUNING-gguf.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/main/docs/KERNELS.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-24-nemochonk-q6k-head-rMIGkoB0L0y8.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/GGUF_DECODE_REPACK.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/TUNING-gguf.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/KERNELS.md>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-24-nemochonk-t16-head-4tF5DuYdgoKP.md>)
 
 ## Related techniques
 
+- [Balanced-ternary group-128 GGUF decode and matrix-unit prefill](<./ternary-g128-gguf-kernels.md>)
+- [Unpack eight IQ weights at a time and reuse dense FP16 weights during prefill](<./iq-window-unpack-and-transient-fp16-prefill.md>)
 - [Tiled GGUF k-quant layouts reordered at load for mma consumption](<./tiled-gguf-mma-layout.md>)
 - [In-place per-row planar Q6_K and Q8_0 repacking with lock-free seqlock buffer registry](<./sm52-in-place-per-row-planar-q6k-q8-0.md>)
 - [Q6_K/Q5_K GEMV with lossless bit-plane reorder and byte-permute int-to-float](<../gemm-gemv/q6k-q5k-plane-reorder-gemv.md>)
@@ -283,5 +305,6 @@ not T16 alone; they show the retained production point built on the T16 resident
 - [Multi-token GEMV that reads each weight once for all verify tokens](<../gemm-gemv/multi-token-gemv-weight-reuse.md>)
 - [Fast load-time weight packing/repack (batched tiles, cached permutations, LUT bit ops)](<../serving-system/fast-load-time-weight-repack.md>)
 - [Native GGUF block-format serving with per-format decoders](<../serving-system/gguf-native-block-decoders.md>)
+- [Lossless compact Q4_K layout for matrices with uniform block factors](<./lossless-uniform-q4k-compact-layout.md>)
 
 <!-- END GENERATED REFERENCES -->

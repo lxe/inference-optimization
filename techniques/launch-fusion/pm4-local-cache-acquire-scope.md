@@ -17,6 +17,7 @@ model_features:
   - decode graphs with recurrent GDN and paged KV state
   - repeated multi-step replay where stale cache lines change results
 models:
+  - Qwen4-35B-A3B UD-IQ3_XXS
   - Qwen3.6-35B-A3B UD-Q4_K_M
 bottleneck: latency/launch
 related:
@@ -33,6 +34,13 @@ projects:
     status: rejected
     date: 2026-08-08
     result: "wait-only experiment removed ACQUIRE_MEM after the compute-idle EVENT_WRITE: tape 18,079 -> 13,079 dwords (-27.66%) and diagnostic replay -1.39%, but recurrent/KV state and final logits diverged after three steps despite matching token IDs; flag and implementation removed"
+  - project: hipengine
+    status: default
+    date: 2026-12-27
+    result: >-
+      gfx1100 Qwen4: dependency-marked barrier elision for independent launches preserved
+      exact tokens (plain 109.4 -> 114.8, drafted 170.9 -> 175.7 tok/s). This experiment
+      changed barriers before independent launches, not the cache acquire at completion.
 lineage:
   origin: Measured in hipEngine's native gfx1100 PM4 encoder after the conservative global acquire path was exact; the local-scope form is retained as the canonical explicit-PM4 dependency barrier while the wait-only form is documented as a correctness rejection.
   credit:
@@ -41,7 +49,8 @@ lineage:
   confidence: high
   source_urls:
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/PM4.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/PM4.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-replay-overlap-ltNhGCZ2U3Sn.md
 ---
 
 ## What it does
@@ -82,7 +91,7 @@ The local-scope form was also 7.104% faster than HIP graph replay on the same lo
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/PM4.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/PM4.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-replay-overlap-ltNhGCZ2U3Sn.md>)
 
 ## Related techniques
 

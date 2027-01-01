@@ -10,6 +10,7 @@ summary: Run the Qwen-VL ViT inside the text engine (processor-exact resize, pat
   the rope delta into decode; pocket-engine matched Transformers on 91 of 91 teacher-forced
   image-prompt picks for Qwen3.8-27B.
 hardware:
+  - Radeon 8060S (gfx1151)
   - H100 / H200 (sm_90a)
   - B200 (sm_100a)
   - RTX 5090 (sm_120)
@@ -61,6 +62,13 @@ projects:
     date: 2026-12-08
     result: "27 blocks on an RTX 5090: 512x512 in 10.7 ms, 1024x1024 in 95.7 ms; 3/3 vision requests
       correct in the 21-request live suite"
+  - project: hipengine
+    status: default
+    date: 2026-12-31
+    result: >-
+      Radeon 8060S Qwen4-35B with DFlash2, one image request: keeping the rope delta per slot
+      let image requests draft. A page written from its screenshot rose from 65 to 235 tok/s
+      and an image description from 64 to 96.
 lineage:
   origin: "Qwen's vision-language design: M-RoPE from the Qwen2-VL paper (arXiv 2409.12191), the
     Qwen3.5/3.8 ViT and processor from Hugging Face Transformers. switchyard adapted Candle's
@@ -68,12 +76,14 @@ lineage:
     Transformers reference."
   credit:
     - Qwen team (Alibaba)
+    - shisa-ai/hipEngine contributors (shared batches and drafts with images)
     - Hugging Face Transformers
     - Candle contributors (huggingface/candle qwen3_vl)
     - project contributors (pocket-engine, switchyard)
     - the project team agent sessions (q38x, qfnx)
   confidence: medium
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-31-qwen4-image-prompts-drafts-THOQeDZHr2Co.md
     - https://arxiv.org/abs/2409.12191
     - https://github.com/huggingface/candle/blob/c68b24997319b8d76e5a4e775dab197c7f26322a/candle-transformers/src/models/qwen3_vl/vision.rs
 ---
@@ -162,6 +172,13 @@ At 2,048 channels, each visual token costs 4 KiB. A 2,048-token image therefore 
 or up to 128 MiB for 16 such entries before overhead. A lookup can also supply the visual length needed
 to plan prefix reuse. See [expanded-image-prefix-cache-keys](<../kv-cache/expanded-image-prefix-cache-keys.md>) for the mapping and the changed-image control.
 
+### Drafting in a shared batch
+
+Keep the rope delta per request slot and add it to every row of decode and draft checks.
+With that, hipEngine's [Qwen4 image requests](https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-31-qwen4-image-prompts-drafts-THOQeDZHr2Co.md) can share a batch with text and use the same
+drafter. Stored keys had a cosine above 0.999 against a single request, and below 0.99
+without the delta.
+
 ## Tradeoffs and pitfalls
 
 - **Round half to even in `smart_resize`.** HF's `smart_resize` (factor 32, aspect ratio under 200) rounds each side
@@ -191,6 +208,7 @@ to plan prefix reuse. See [expanded-image-prefix-cache-keys](<../kv-cache/expand
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-31-qwen4-image-prompts-drafts-THOQeDZHr2Co.md>)
 - [Qwen2-VL: Enhancing Vision-Language Model's Perception of the World at Any Resolution](<https://arxiv.org/abs/2409.12191>)
 - [huggingface/candle](<https://github.com/huggingface/candle/blob/c68b24997319b8d76e5a4e775dab197c7f26322a/candle-transformers/src/models/qwen3_vl/vision.rs>)
 

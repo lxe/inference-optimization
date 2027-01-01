@@ -8,11 +8,13 @@ summary: Put prefix-cache checkpoints that several requests of a batch actually 
   protected LRU segment capped at half of the byte and entry budgets, and evict unprotected entries
   first, so a stream of one-off prompt endings cannot evict a hot shared system prompt.
 hardware:
+  - Radeon 8060S (gfx1151)
   - RTX 5090 (sm_120)
 hardware_features: []
 model_features:
   - hybrid recurrent + attention state checkpoints (Qwen3.5)
 models:
+  - Qwen3.8-Flash-Next UD-Q4_K_XL
   - Qwen3.5-0.8B
   - Qwen3.5-2B
   - Qwen3.5-4B
@@ -29,11 +31,19 @@ projects:
     date: 2026-10-11
     result: "RTX 5090, Qwen3.5-4B F32, eight 80-token prompts sharing 64 tokens: repeated-batch
       first-token median 155.59 -> 85.80 ms with protected retention"
+  - project: hipengine
+    status: superseded
+    date: 2026-12-21
+    result: >-
+      Flash-Next on gfx1151: a restored 700-token checkpoint stayed resident through
+      five one-off prompts and three unprotected evictions, with host parking off.
+      The Qwen4-specific store was replaced by the shared coordinator on December 26.
 lineage:
   origin: Segmented LRU (SLRU), a classic cache replacement policy (Karedla, Love and Wherry, IEEE
     Computer 1994); applied to a prefix cache by the switchyard Codex session. switchyard's notes
     also cite SGLang's radix cache, which keeps separate protected references and evictable state.
   credit:
+    - shisa-ai/hipEngine contributors (restore-based promotion)
     - Karedla
     - Love
     - Wherry (SLRU)
@@ -41,6 +51,9 @@ lineage:
     - the project team
   confidence: medium
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/23797d0961
+    - https://github.com/shisa-ai/hipEngine/commit/2c4fbc6b18
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md
     - https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/radix_cache.py
 ---
 
@@ -83,6 +96,14 @@ protected segment is cheap insurance that costs nothing when the cache is not un
 
 ## Results
 
+**Promotion on actual reuse.** The [earlier hipEngine store](https://github.com/shisa-ai/hipEngine/commit/23797d0961)
+promoted a restored hit or a shared capture, not a lookup alone. A 142,112,768-byte
+checkpoint fit the protected half of a 450,000,000-byte budget. With host parking off,
+it survived five unrelated prompts and the retry reused all 700 tokens with identical
+IDs. With parking on, three unprotected entries moved to the host instead of being
+evicted. This tests retention, not speed against a plain LRU. The [coordinator migration](https://github.com/shisa-ai/hipEngine/commit/2c4fbc6b18)
+removed the model-specific store; the half-budget rule is not a current serving claim.
+
 | Conditions (RTX 5090, F32, eight 80-token prompts sharing 64 leading tokens, 16 generated per row, 3 samples) | Result |
 |---|---|
 | Qwen3.5-4B, repeated batch, first-token median, plain LRU vs protected retention | 155.59 ms -> 85.80 ms |
@@ -109,6 +130,7 @@ engine still computed the missing suffixes.
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/23797d0961>), [Citation 2](<https://github.com/shisa-ai/hipEngine/commit/2c4fbc6b18>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md>)
 - [sgl-project/sglang](<https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/radix_cache.py>)
 
 ## Related techniques

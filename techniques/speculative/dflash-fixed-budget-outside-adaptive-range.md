@@ -39,9 +39,11 @@ lineage:
     - shisa-ai/hipEngine contributors
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/muse_glimmer_dflash.py
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/tests/test_live_muse_glimmer_dflash2.py
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/speculative/adaptive_depth.py
-    - https://github.com/shisa-ai/hipEngine/blob/main/tests/test_unit_adaptive_depth.py
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/speculative/adaptive_depth.py
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/tests/test_unit_adaptive_depth.py
 ---
 
 ## What it does
@@ -98,12 +100,17 @@ per-request, so the fix costs no device work and keeps the target verify arithme
   `ValueError` behavior to it.
 - **Evidence scope.** The controller tests establish budget handling, not GPU performance or
   end-to-end output equivalence.
+- **Verify the width that ran.** Copies and tree selection can bypass the depth controller.
+  Glimmer's [live test](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/tests/test_live_muse_glimmer_dflash2.py)
+  sets a budget of four in `production` and `fast`. It checks that both lookup and neural
+  drafting run, the 15-proposal INT8 tree stays off, and the request generates four draft
+  tokens per cycle.
 
 <!-- BEGIN GENERATED REFERENCES -->
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/speculative/adaptive_depth.py>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/tests/test_unit_adaptive_depth.py>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/muse_glimmer_dflash.py>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/tests/test_live_muse_glimmer_dflash2.py>), [Citation 3](<https://github.com/shisa-ai/hipEngine>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/speculative/adaptive_depth.py>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/tests/test_unit_adaptive_depth.py>)
 
 ## Related techniques
 

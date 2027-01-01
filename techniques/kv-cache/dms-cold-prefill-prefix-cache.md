@@ -47,9 +47,9 @@ lineage:
   confidence: high
   source_urls:
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/API.md
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/ENVS.md
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kvcache/dms_prefix.py
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/API.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/ENVS.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kvcache/dms_prefix.py
 ---
 
 ## What it does
@@ -102,6 +102,9 @@ snapshots into the dense cache's 1 GiB limit.
 
 ## Results
 
+The measurements here concern compact DMS state. For ordinary paged prefix reuse, see
+[global KV pool and radix snapshots](<./global-arbitrary-page-kv-pool-generation-radix.md>).
+
 | Case | Result |
 | --- | --- |
 | Complete hits, gfx1151 Qwen3.8-27B Q4_K_M | INT8 lengths 127/256/300, sampled INT8 length 300 and greedy BF16 length 300 passed cache-off/fresh/cached comparisons; zero prefill chunks and zero streaming-pack calls on hits; zero tracked device allocations after close |
@@ -132,7 +135,7 @@ snapshots into the dense cache's 1 GiB limit.
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/docs/API.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/docs/ENVS.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kvcache/dms_prefix.py>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/API.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/ENVS.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kvcache/dms_prefix.py>)
 
 ## Related techniques
 

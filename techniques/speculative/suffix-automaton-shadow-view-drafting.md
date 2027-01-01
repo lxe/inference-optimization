@@ -10,6 +10,7 @@ summary: Match the generated suffix against linear-time suffix automata of the p
   verify confident long matches in wide M<=64 blocks; in q4x on 2x RTX 3090 it took agentic edits to
   917-1,038 tok/s, but only after wide verify was gated on match confidence.
 hardware:
+  - Radeon 8060S (gfx1151)
   - "2x RTX 3090 (sm_86): GPU0 PCIe 4.0 x16, GPU1 PCIe 3.0 x4 via PCH, no NVLink/P2P"
   - 8x H200 SXM (sm_90a) (Muse serving, planned)
 hardware_features:
@@ -20,6 +21,7 @@ model_features:
   - verbatim copying from long prompts
   - hybrid GDN layers with ReplaySSM rollback (partial acceptance is free)
 models:
+  - Qwen3.8-Flash-Next UD-Q4_K_XL with Q8_0 MTP sidecar
   - Qwen4-35B-A3B
   - Muse Spark Open 816B-A42B NVFP4
   - Muse-Glimmer-1.5-30B
@@ -58,6 +60,13 @@ projects:
       gating JSON and diff shadow views cut prose shadow-build CPU overhead from 67.43 -> 2.53 ms
       (zero retokenizations on prose/Hebrew/closed tool args) while lifting code_edit_json from
       64.33 -> 81.3-84.7 tok/s (+30.7-31.0%, 99.1% acceptance, 100% greedy bit-exact)"
+  - project: hipengine
+    status: adopted
+    date: 2026-12-21
+    result: >-
+      gfx1151 Flash-Next, 180 greedy outputs, two alternating repeats: JSON copy
+      4.828 -> 4.393 s; diff copy 5.275 -> 5.042 s. Identical IDs. Prompts explaining
+      the formats could build views without getting a hit.
 lineage:
   origin: "SuffixDrafter v5 with ShadowSam comes from the Strata engine
     (engine/src/spec/suffix_drafter.cpp), as found in alesha-pro's Strata fork (the tested revision
@@ -67,6 +76,7 @@ lineage:
     (Oliaro et al., Snowflake/CMU). AgSpec indexes files as diff lines and JSON-escaped strings for
     agents."
   credit:
+    - shisa-ai/hipEngine contributors (request-local lookup)
     - "@superalesha / alesha-pro (Strata fork)"
     - Niko1221 / @coldniko (Strata)
     - Yuxuan Hu et al. (SAM-Decoding)
@@ -75,6 +85,8 @@ lineage:
     - q4x Antigravity agents
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/5e161045eb
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md
     - https://arxiv.org/abs/2411.04975
     - https://arxiv.org/abs/2411.10666
     - https://arxiv.org/html/2606.01019v1
@@ -136,6 +148,13 @@ to build shadow views and is pointless for fresh generation, where nothing in th
 
 ## Results
 
+The [hipEngine adaptation](https://github.com/shisa-ai/hipEngine/commit/5e161045eb)
+built views only for prompts with JSON or diff cues. The JSON copy example had 24 hits
+and cost 1.58 ms to index; the diff example had 23 hits and cost 2.36 ms. Explaining
+JSON or a diff triggered the same work but produced no hits. A cue is not proof of
+copying: track hits and accepted tokens separately. This test did not include the
+numeric-progression drafter or wide verification above eight rows.
+
 q4x on 2x RTX 3090, `qwen4-best.q4x` (5.2 bpw), 1M NVFP4 KV, greedy:
 
 | Workload | Before (M<=8, plain lookup) | After (SuffixDrafter v5, M<=64) |
@@ -176,6 +195,7 @@ autoregressive decoding at batch 1). Nothing was built there.
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/5e161045eb>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md>)
 - [SuffixDecoding: Extreme Speculative Decoding for Emerging AI Applications](<https://arxiv.org/abs/2411.04975>)
 - [SAM Decoding: Speculative Decoding via Suffix Automaton](<https://arxiv.org/abs/2411.10666>)
 - [Hybrid Verified Decoding: Learning to Allocate Verification in Speculative Decoding](<https://arxiv.org/html/2606.01019v1>)

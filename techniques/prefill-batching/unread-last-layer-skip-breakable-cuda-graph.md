@@ -13,12 +13,15 @@ summary: "In multi-chunk prefill, the final transformer layer's post-attention p
   consumed rows eagerly on prompt-ending chunks (-9 to -11 ms/chunk, 33 MB allocation), while
   keeping a captured full-tail fallback that avoids +2.2 to +2.7 GB eager OOM spikes."
 hardware:
+  - Radeon 8060S (gfx1151, eager prefill)
   - "8x H200 SXM (sm_90a) NVLink node"
   - "H200 SXM (sm_90a)"
 hardware_features:
   - "breakable piecewise CUDA graphs"
   - "conditional CUDA-graph segment replay"
 models:
+  - Qwen3.6-35B-A3B UD-Q4_K_M
+  - Qwen3.8-Flash-Next UD-Q4_K_XL
   - "Muse Spark Open 816B-A42B NVFP4 + Muse-Spark-Open-DFlash2 drafter"
 model_features:
   - "62-layer MoE with BF16 final layer (layer 61)"
@@ -41,15 +44,25 @@ projects:
       +2.7 GB runtime peak spike from full-16k eager fallback); pairing with final-only mixed chunks
       raised Mode A coverage from ~10% to ~100% of middle chunks; 22/22 alternating run/skip
       breakable-graph replays bit-equal to eager"
+  - project: hipengine
+    status: adopted
+    date: 2026-12-21
+    result: >-
+      Eager gfx1151 prefill, paired medians: Flash-Next 7,680 tokens with 4,096-token
+      chunks 8,029.05 -> 7,685.65 ms; Qwen3.6 1,024 tokens 552.95 -> 545.54 ms.
+      Identical logits on both. Flash-Next skipped intermediate tails only.
 lineage:
   origin: "Original conditional breakable-CUDA-graph segment primitive (run_segment_if) and
     two-mode unread last-layer skip implemented in SGLang during the Open Kernel Challenge 2026
     serving track; documents why skipping draft-KV writes outside the sliding window is not lossless
     under prefix caching (matching SGLang PR #50740)."
   credit:
+    - shisa-ai/hipEngine contributors (eager HIP adaptation)
     - "Sudhendra Kambhamettu (@Sudhendra)"
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/57e6d94638
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md
     - https://github.com/Sudhendra/open-kernel-challenge-2026
     - https://github.com/sgl-project/sglang/pull/50740
 ---
@@ -76,6 +89,12 @@ On Muse Spark Open, layer 61 is a full-precision **BF16 MoE** layer (layers 1–
 
 ## Results
 
+**The dependency test also applies without graphs.** In [hipEngine's eager path](https://github.com/shisa-ai/hipEngine/commit/57e6d94638),
+intermediate chunks still write KV. Qwen3.6 can also project only the consumed row on
+an eligible final chunk. On Flash-Next, shrinking the final chunk's tail changed logits
+and ran slower, so only intermediate chunks skip it. The retained path matched logits
+exactly. Keep the full path when hidden states feed another consumer.
+
 | Measurement | Hardware & Conditions | Result |
 |---|---|---|
 | Mode A (unread middle chunks) | 8x H200 SXM, cold 16k prefill trace (32 rank-chunks) | **-12.1 to -17.6 ms/chunk**, median **-14.6 ms/chunk** (bit-identical) |
@@ -96,6 +115,7 @@ Shipped on 8x H200 from the Nov 16 scored stack (**2.6814x**, +10.6% raw 32-user
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/57e6d94638>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md>)
 - [Sudhendra/open-kernel-challenge-2026](<https://github.com/Sudhendra/open-kernel-challenge-2026>)
 - [\[Feat\] spec/dflash: Per-request draft KV ring for all-sliding-window MHA drafts (trtllm_mha, fa4)](<https://github.com/sgl-project/sglang/pull/50740>)
 

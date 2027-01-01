@@ -11,6 +11,9 @@ summary: Store K and V as symmetric int8 with one scale per token and KV head (a
   int8_per_token_head cache with the pth-flash-attn kernel so speculative decode keeps full CUDA
   graphs on sm_86.
 hardware:
+  - Radeon RX 7900 XTX (gfx1100, 24 GB)
+  - Radeon Pro W7900 (gfx1100)
+  - Radeon 8060S (gfx1151)
   - RTX 3090 (sm_86)
   - 2x RTX 3090
   - 2x RTX 3080 20 GB (sm_86)
@@ -64,6 +67,21 @@ projects:
     date: 2026-10-20
     result: "RTX 3090 vs fp8 on FlashInfer: decode 75.6 -> 84.8 tok/s at ~66K (+12.2%), 68.9 -> 78.5 at
       ~100K (+14.0%); 2x RTX 3080 TP=2 at 128K 46.5 -> 110.4 tok/s"
+  - project: hipengine
+    status: opt-in
+    date: 2026-12-29
+    result: >-
+      gfx1151 Qwen3.8-27B: reading INT8 KV directly in prefill rather than through a
+      temporary BF16 pair passed 6/6 long-context tasks on both uniform and tail-four
+      layouts, matching the temporary pair. No speed measurement in this test.
+  - project: hipengine
+    status: opt-in
+    date: 2026-12-27
+    result: >-
+      RX 7900 XTX Qwen4 256K with UD-IQ3_XXS + INT8 KV: 1.39 GiB free after
+      load, 0.51 GiB after a 207K-token prompt; decode 102 tok/s plain / 190-198 drafted, at
+      207K 87 / 110-144; prefill 4,614 tok/s at 4K and 3,933 at 200K. Separate W7900 gate:
+      ΔNLL -0.0001, retrieval 16/16. BF16 stays the default while the context fits.
 lineage:
   origin: Per-token, per-head int8 KV is a standard format (vLLM ships int8_per_token_head). The
     q4x/qfnx/q38x implementations and the NVFP4-vs-INT8 teacher-KL comparison are original to the
@@ -79,6 +97,10 @@ lineage:
     - https://github.com/noon-at-cgn/pth-flash-attn/blob/v0.1.0/docs/benchmarks.md
     - https://github.com/syv-ai/HyperQwen/pull/325
     - https://github.com/syv-ai/HyperQwen/pull/345
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-28-gfx1151-int8-kv-quality-bt5vOyZQEgfX.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-29-gfx1151-int8-direct-prefill-FnlnSTQ4pQvB.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-int8-kv-24gb-nT4pLPPTTkho.md
+    - https://github.com/shisa-ai/hipEngine/commit/ae73530d88
 ---
 
 ## What it does
@@ -118,6 +140,11 @@ graphs when speculating, and the stock int8 route (Triton) decays past ~25K cont
 route that keeps both the smaller cache and full graphs.
 
 ## Results
+
+For Qwen4 on a 24 GB RX 7900 XTX, inline FP32 scales and scratch sized to the prefill
+chunk helped fit a 262,144-token context with a DFlash2 drafter. This is a capacity
+result. At 2,051 positions one row of attention took 24.3 µs per layer with INT8 versus
+22.4 µs with BF16. Measure the conversion cost as well as the cache footprint.
 
 | Project | Conditions | Result |
 |---|---|---|
@@ -168,6 +195,7 @@ before trading away the capacity advantage of four-bit storage.
 - [noon-at-cgn/pth-flash-attn](<https://github.com/noon-at-cgn/pth-flash-attn>) — [Citation 1](<https://github.com/noon-at-cgn/pth-flash-attn>), [Citation 2](<https://github.com/noon-at-cgn/pth-flash-attn/blob/v0.1.0/docs/benchmarks.md>)
 - [FlashAttention-style int8 KV kernel for SPEC=mtp CTX=long: `PTH_FA=1` (CUDA, sm80/86/89, opt-in)](<https://github.com/syv-ai/HyperQwen/pull/325>)
 - [launchers: PTH_FA defaults to 1 on SPEC=mtp CTX=long on compute capability 8.6 (opt out with PTH_FA=0)](<https://github.com/syv-ai/HyperQwen/pull/345>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-28-gfx1151-int8-kv-quality-bt5vOyZQEgfX.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-29-gfx1151-int8-direct-prefill-FnlnSTQ4pQvB.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-int8-kv-24gb-nT4pLPPTTkho.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/commit/ae73530d88>)
 
 ## Related techniques
 

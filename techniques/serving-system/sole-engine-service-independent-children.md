@@ -18,6 +18,7 @@ model_features:
   - GGUF quantized resident execution
   - blocking and SSE OpenAI-compatible serving
 models:
+  - Qwen4-35B-A3B UD-Q4_K_XL
   - Qwen3.6-35B-A3B UD-Q4_K_M
   - Qwen3.8-27B Q4_K_M
 bottleneck: latency/launch
@@ -37,12 +38,21 @@ projects:
     status: default
     date: 2026-08-16
     result: "earlier global-native packet c1/c2/c4/c8/c17/c32 exact 1/1, 2/2, 4/4, 8/8, 17/17, 32/32; c17 live refill 17/17 exact at 35.035 tok/s and admits before first completion; native physical-c2 35.773 versus serial 27.586 tok/s (+29.68%)"
+  - project: hipengine
+    status: default
+    date: 2026-12-31
+    result: >-
+      gfx1151 Qwen4-35B with drafts, eight HTTP requests, one run each: answering admission
+      queries outside the engine thread cut median first-token time from 2.53 to 0.85 s on
+      edits and 0.84 to 0.30 s on code.
 lineage:
   origin: Defined and implemented as Generation-2 serving in hipEngine; it replaces static HTTP batch ownership and frontend-driven model polling with one EngineService command channel, independent child request records and a shared output router.
   credit:
     - shisa-ai/hipEngine contributors
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-31-qwen4-first-token-engine-commands-PSvRPOPW7ojY.md
+    - https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/hipengine/generation/engine_service.py
     - https://github.com/shisa-ai/hipEngine
     - https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/CONCURRENCY2.md
     - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/generation/engine_service.py
@@ -60,6 +70,13 @@ Older serving paths group prompts into one model call, so a fast request waits f
 - **Bounded output isolation.** A blocking collector buffers in its own bounded final buffer; an SSE collector has a bounded per-request mailbox. A slow SSE consumer is cancelled with `client_backpressure` rather than blocking the model loop. Disconnect and timeout enqueue O(1) cancellation by request ID.
 - **No hidden frontend ownership.** The service rejects or isolates one child's retryable admission error without closing the model or failing a survivor; serialized control operations such as idle pool reconfiguration run on the sole driver thread.
 
+- **Answer read-only questions in the caller's thread.** The engine handles a command between
+  two model passes. Each Qwen4 request sent four or five in sequence (prepare twice, tokenize,
+  count, submit) behind a lock shared by all arrivals, and could wait a pass for each.
+  hipEngine's [service](https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/hipengine/generation/engine_service.py) now tokenizes in the caller's thread when the tokenizer
+  declares itself thread-safe, and answers `prepare` there once the model is ready.
+  Submission still goes through the engine, which repeats the preparation check.
+
 ## Why it fits the hardware and the model
 
 On a single resident GPU model, request-level concurrency is the way to amortize weight reads, but static batches couple unrelated lifetimes. One engine owner plus per-child records gives continuous batching its scheduling freedom without adding locks to the model loop. Stable child identity also lets the physical execution planner compact rows into the best certified width, while the service keeps request IDs, slots, KV pages and output ownership separate.
@@ -71,8 +88,14 @@ On a single resident GPU model, request-level concurrency is the way to amortize
 - The clean canonical production packet passed 210/210 correctness-accounted rows, fixed 12/12 at 53.196 SLO-goodput tok/s, bounded overload (16 completed, 24 `engine_busy` rejections), and a 60-second 120-request soak at 43.652 tok/s, with 271 admissions/reclaims and zero tracked-memory delta.
 - The same architecture runs on gfx1151 for mechanical lifecycle and correctness, while gfx1151 c32 SLO and long-context capacity remain separate blockers.
 
+- On gfx1151 with eight Qwen4 requests, [moving those queries](https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-31-qwen4-first-token-engine-commands-PSvRPOPW7ojY.md) raised throughput from
+  230 to 247 tok/s on edits and 223 to 236 on code, besides the first-token gains above.
+  Reading several short prompts per turn was tried on top and gained nothing.
+
 ## Tradeoffs and pitfalls
 
+- **Prove the tokenizer is read-only.** Test it on an instance that refuses writes, and from
+  several threads while requests start, cancel and the service shuts down.
 - **Parent aggregation is not resource ownership.** A parent may wait to format its response, but it must not pin a completed child's slot or KV.
 - **Frontend queues stay bounded.** A completed collector record needs TTL/size bounds so abandoned clients cannot leak host memory.
 - **No second scheduler per backend.** BF16, INT8 and compact DMS storage plug into the same request table, admission, output router and planner; adding a codec or topology must not fork the service.
@@ -82,7 +105,7 @@ On a single resident GPU model, request-level concurrency is the way to amortize
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/CONCURRENCY2.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/generation/engine_service.py>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/benchmarks/experiments/2026-12-31-qwen4-first-token-engine-commands-PSvRPOPW7ojY.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/hipengine/generation/engine_service.py>), [Citation 3](<https://github.com/shisa-ai/hipEngine>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/CONCURRENCY2.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/generation/engine_service.py>)
 
 ## Related techniques
 

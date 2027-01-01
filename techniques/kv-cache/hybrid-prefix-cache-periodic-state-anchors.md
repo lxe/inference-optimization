@@ -10,6 +10,7 @@ summary: Gated DeltaNet / linear-attention state cannot be truncated to a prefix
   KV length, position, optionally logits and drafter state) at fixed token boundaries and resumes a
   new request from the longest matching snapshot, recomputing only the tail.
 hardware:
+  - Radeon 8060S (gfx1151)
   - RTX 3090 (sm_86)
   - 2x RTX 3090 (PCIe 4.0 x16 + PCIe 3.0 x4, no P2P)
   - RTX 5090
@@ -24,6 +25,8 @@ model_features:
   - DFlash2 drafter KV ring
   - MTP layer KV
 models:
+  - Qwen3.6-35B-A3B
+  - Hy4.1 Flash
   - Qwen3.5-0.8B
   - Qwen3.5-2B
   - Qwen3.5-4B
@@ -62,6 +65,20 @@ projects:
     date: 2026-12-04
     result: "2x RTX 3090: warm agent turns 99.8-99.9% prefix hit restored in 96-150 ms at 11-25K context
       vs ~5.6 s re-prefill; 35-token prefix hit 220.1 -> 45.0 ms prefill"
+  - project: hipengine
+    status: default
+    date: 2026-12-27
+    result: >-
+      gfx1151 Qwen4 UD-Q4_K_XL with drafting: resume long prompts from a stored
+      position even off the cold chunk grid. Six turns took 12.9 instead of 19.7 s.
+      Resumed minus cold ΔNLL -0.0058 nats/token across 80 prompts.
+  - project: hipengine
+    status: experimental
+    date: 2026-12-26
+    result: >-
+      Hy4.1 CPU allocation replay: retaining sliding keys only at selected restore
+      points cut 17.67 to 5.44 GiB for 377 chunks, 193,024 cached tokens on follow-up.
+      No latency measurement.
 lineage:
   origin: Prefix caching itself comes from vLLM (automatic prefix caching, hybrid KV cache manager)
     and SGLang (RadixAttention, Mamba radix cache). The hybrid-state checkpoint form here was
@@ -69,6 +86,7 @@ lineage:
     vLLM's hybrid mode on purpose and added multi-checkpoint GDN export; q4x modeled its cache on
     dsx's session_cache.rs + prefix.rs and HyperQwen's PREFIX_CACHE=1.
   credit:
+    - shisa-ai/hipEngine contributors (restore-point selection)
     - SGLang team
     - vLLM team
     - llama.cpp / ggml-org
@@ -79,6 +97,9 @@ lineage:
     - the project team (dsx session cache)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/05085f4dc1
+    - https://github.com/shisa-ai/hipEngine/commit/775f03b726
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-hy41-window-cache-Clk1hweuAAds.md
     - https://docs.vllm.ai/en/stable/design/hybrid_kv_cache_manager/
     - https://github.com/ggml-org/llama.cpp/blob/master/include/llama.h
     - https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/mamba_radix_cache.py
@@ -135,6 +156,18 @@ relative to the prefill they save (seconds per turn at 10-30K context on an RTX 
 trade: a smaller stride means less recompute after a mismatch (at most stride - 1 tokens) and more memory.
 
 ## Results
+
+**Put the last anchor before mutable text.** On [Qwen3.6](https://github.com/shisa-ai/hipEngine/commit/05085f4dc1),
+the final multiple of 256 could fall in a chat-template suffix that changes on the next
+turn. Choosing the last multiple leaving at least eight tokens moved reuse from 4,608
+to 6,656 tokens on a 9,404-token turn following 6,912 tokens. The margin depends on the
+template, not the page size.
+
+**Decouple restore and cold-prefill grids.** For [long Qwen4 prompts](https://github.com/shisa-ai/hipEngine/commit/775f03b726),
+restricting restore to the cold grid reread up to 4,096 tokens per turn. Relaxing that
+restriction cut turns past 4,100 tokens from 5.2–5.7 s to 2.1 s. Changed chunk shapes
+can change arithmetic: the resumed-minus-cold loss interval was −0.0115 to −0.0006
+nats/token (95%, 80 prompts of 4,200–8,000 tokens), not a bit-identity test.
 
 | Project | Conditions | Result |
 |---|---|---|
@@ -202,6 +235,7 @@ execute once (192 token positions instead of 640).
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/05085f4dc1>), [Citation 2](<https://github.com/shisa-ai/hipEngine/commit/775f03b726>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-hy41-window-cache-Clk1hweuAAds.md>)
 - [Hybrid KV Cache Manager - vLLM](<https://docs.vllm.ai/en/stable/design/hybrid_kv_cache_manager/>)
 - [ggml-org/llama.cpp](<https://github.com/ggml-org/llama.cpp/blob/master/include/llama.h>)
 - [sgl-project/sglang](<https://github.com/sgl-project/sglang>) — [Citation 1](<https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/mamba_radix_cache.py>), [Citation 2](<https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/radix_cache.py>)

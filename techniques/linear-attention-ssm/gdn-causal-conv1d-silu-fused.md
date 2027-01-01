@@ -32,6 +32,7 @@ bottleneck: latency/launch
 related:
   - gdn-gated-rmsnorm-half-warp
   - gdn-in-kernel-prefix-snapshot
+  - projection-epilogue-causal-conv-tile-edges
   - gdn-chunked-wy-tensor-core-prefill
   - snapshot-recurrent-state-rollback
   - ple-gate-and-dilated-conv-on-gpu
@@ -147,6 +148,10 @@ vLLM fork PR [#86](<https://github.com/CentML/vllm/pull/86>) fuses conv1d, SiLU,
 
 ## Tradeoffs and pitfalls
 
+If the projection produces consecutive rows in registers, [convolve the tile interior there](<../launch-fusion/projection-epilogue-causal-conv-tile-edges.md>)
+and run a separate kernel only for the first three outputs of each tile. This saves raw
+projection stores unless another consumer needs those rows.
+
 - Dynamic indexing of a small per-thread array (`x[i]` with a runtime `i`) spills it to local memory. pocket-engine
   re-reads the snapshot window from global memory rather than indexing `x`.
 - With token-parallel chunks, the conv state must be written only after everything that reads it has read it:
@@ -168,6 +173,7 @@ vLLM fork PR [#86](<https://github.com/CentML/vllm/pull/86>) fuses conv1d, SiLU,
 
 - [Gated RMSNorm for GDN outputs with a half-warp per head](<./gdn-gated-rmsnorm-half-warp.md>)
 - [In-kernel GDN prefix-cache snapshot at chunk boundaries](<./gdn-in-kernel-prefix-snapshot.md>)
+- [Fuse causal convolution into the projection and finish tile edges separately](<../launch-fusion/projection-epilogue-causal-conv-tile-edges.md>)
 - [Chunked WY-form gated delta rule prefill on tensor cores](<./gdn-chunked-wy-tensor-core-prefill.md>)
 - [Snapshot-based recurrent/conv state rollback after rejected drafts](<./snapshot-recurrent-state-rollback.md>)
 - [PLE post-ops on GPU: signed-sqrt sigmoid gate and dilated causal depthwise conv](<../model-specific/ple-gate-and-dilated-conv-on-gpu.md>)

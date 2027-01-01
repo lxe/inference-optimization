@@ -18,6 +18,7 @@ hardware_features:
   - non-finite classification
   - raw Q8 weight dequantization
 models:
+  - Laguna S 2.1 Q4_K_M
   - Gemma 4 26B-A4B
   - Qwen3.5-35B-A3B (Ornith Q4_K_M)
 model_features:
@@ -54,6 +55,13 @@ projects:
     date: 2026-12-19
     result: "gfx1151 raw Q5_K pipelined prefill owner retains the exponent-range test and repairs
       non-finite FP16 operands through the BF16 activation path (production route)"
+  - project: hipengine
+    status: default
+    date: 2026-12-29
+    result: >-
+      Laguna S 2.1 on gfx1151: a layer-47 Q6_K stress replay went from 3,072 non-finite
+      outputs to zero. Ordinary rows matched. Timings across 17–512 rows and three weights
+      changed by −0.99% to +4.16%.
 lineage:
   origin: Original to shisa-ai/hipEngine's gfx11 quantized WMMA prefill work; the repair detects
     non-finite accumulators after narrowed-operand WMMA and recomputes only those outputs in FP32
@@ -62,10 +70,13 @@ lineage:
     - shisa-ai/hipEngine contributors
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-29-laguna-down-range-a3Pnu2jXj0u2.md
+    - https://github.com/shisa-ai/hipEngine/commit/45740e9d53
+    - https://github.com/shisa-ai/hipEngine/commit/60e7a07803
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/quant/gguf_q8_0_prefill.hip
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/quant/gguf_q4_k_prefill.hip
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/KERNELS.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/kernels/hip_gfx1100/quant/gguf_q8_0_prefill.hip
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/kernels/hip_gfx1100/quant/gguf_q4_k_prefill.hip
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/KERNELS.md
 ---
 
 ## What it does
@@ -137,6 +148,12 @@ claim is made.
 
 ## Tradeoffs and pitfalls
 
+- **Check intermediate rows, not just the last prediction.** Laguna's DFlash drafter reads
+  every hidden row. Recomputing non-finite Q4_K and Q6_K results from BF16 inputs removed
+  all 3,072 invalid outputs in a [layer-47 Q6_K stress replay](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-29-laguna-down-range-a3Pnu2jXj0u2.md).
+  For [grouped Q8](https://github.com/shisa-ai/hipEngine/commit/45740e9d53), preserve the
+  expert index as well as the activation row so the repair reads the right weights.
+
 - **Do not clamp or rescale inputs.** Both change all outputs and break reference parity; the
   repair must recompute only non-finite outputs from the original operands in FP32.
 - **Keep finite accumulators untouched.** Recomputing the whole tile in FP32 defeats the fast
@@ -157,7 +174,7 @@ claim is made.
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/quant/gguf_q8_0_prefill.hip>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/quant/gguf_q4_k_prefill.hip>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/main/docs/KERNELS.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-29-laguna-down-range-a3Pnu2jXj0u2.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/commit/45740e9d53>), [Citation 3](<https://github.com/shisa-ai/hipEngine/commit/60e7a07803>), [Citation 4](<https://github.com/shisa-ai/hipEngine>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/kernels/hip_gfx1100/quant/gguf_q8_0_prefill.hip>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/kernels/hip_gfx1100/quant/gguf_q4_k_prefill.hip>), [Citation 7](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/KERNELS.md>)
 
 ## Related techniques
 

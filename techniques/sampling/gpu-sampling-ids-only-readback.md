@@ -11,6 +11,7 @@ summary: Run argmax, top-k and categorical sampling on the GPU (including inside
   list instead of the full-vocabulary FP32 logits block, removing a blocking multi-megabyte D2H copy
   and a CPU pass over 129K-248K floats per row.
 hardware:
+  - Radeon Pro W7900 (gfx1100)
   - RTX 3090 (sm_86)
   - 2x RTX 3090 (GPU1 on PCIe 3.0 x4)
   - 8x V100-SXM2-32GB (sm_70)
@@ -20,9 +21,7 @@ hardware_features:
   - zero-copy mapped host memory
   - CUDA graphs
 model_features:
-  - large vocab 129
-  - 280 (DeepSeek) / 248
-  - 320 (Qwen)
+  - "large vocabulary: 129,280 (DeepSeek) or 248,320 (Qwen)"
   - speculative verify rows (up to 8 per step)
 models:
   - DeepSeek-V4.1-Flash-1017
@@ -32,6 +31,7 @@ related:
   - exact-speculative-rejection-sampling
   - sort-free-small-k-topk-multiblock-softmax
   - host-sampler-candidate-truncation
+  - shortlist-sampling-with-tail-mass-bounds
   - deterministic-multiblock-argmax-lowest-index
   - screened-lm-head-exact-argmax
   - radix-select-topk-topp-threshold
@@ -63,16 +63,26 @@ projects:
     date: 2026-10-24
     result: "MI325X: about 76 us for four rows in the isolated bench; 768/768 test draws equal to a
       long-double CPU reference; whole-engine decode gain not separately measured"
+  - project: hipengine
+    status: default
+    date: 2026-12-31
+    result: >-
+      W7900 Qwen4 UD-Q4_K_XL, MTP, 4K context, 128 tokens, temperature 0.6, seed 42:
+      sampling verification rows on device raised throughput from 48.43 to 90.64 tok/s
+      with identical token IDs in this comparison.
 lineage:
   origin: Original to the project's projects as engine work; GPU-side sampling is standard in
     vLLM/SGLang/FlashInfer. q4x's blueprint lists HyperQwen's fast GPU top-k as the model for its
     sampler.
   credit:
+    - shisa-ai/hipEngine contributors
     - project contributors (dsx gauntlet window, Volta six-hour run)
     - project contributors (Volta Main session)
     - syv-ai (HyperQwen)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/f533f19312
+    - https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/hipengine/generation/qwen4_exp_serving_mixed.py
     - https://github.com/syv-ai/HyperQwen
 ---
 
@@ -123,6 +133,12 @@ The variants differ by what the host still has to decide.
   hesitation and head-parallel exclusions. It was a Rust-only change (identical sm_70 fatbin), checked against 64
   controlled table cases including last-row indices 31, 32 and 63.
 
+**Sample verification rows on demand.** [Qwen4 MTP](https://github.com/shisa-ai/hipEngine/commit/f533f19312) leaves the whole block of
+logits on the GPU. Draw only when a row is reached, with the grammar mask for the
+prefix accepted so far. Stop on the first mismatch. Drawing all rows up front would
+consume random numbers for discarded rows and could apply a stale mask. Keep a host
+fallback for constraints the device sampler cannot apply, such as token-text checks.
+
 ## Why it fits the hardware and the model
 
 The second GPU in the test 2x3090 boxes sits on PCIe 3.0 x4 and the host links are shared with expert traffic, so any
@@ -162,6 +178,7 @@ after the lm_head, so a reduction over it costs tens of microseconds.
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/f533f19312>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/f9689670043570f68f2448209b5699a4f41b62ef/hipengine/generation/qwen4_exp_serving_mixed.py>)
 - [syv-ai/HyperQwen](<https://github.com/syv-ai/HyperQwen>)
 
 ## Related techniques
@@ -169,6 +186,7 @@ after the lm_head, so a reduction over it costs tens of microseconds.
 - [Exact speculative sampling (min(1,p/q) accept, residual resample)](<./exact-speculative-rejection-sampling.md>)
 - [Sort-free small-k top-k/top-p sampler with multi-block vocabulary softmax](<./sort-free-small-k-topk-multiblock-softmax.md>)
 - [Host sampler candidate truncation (partial selection, logits within 30 T-scaled units of max, one copy per step)](<./host-sampler-candidate-truncation.md>)
+- [Sample from a GPU shortlist with bounds on the omitted probability mass](<./shortlist-sampling-with-tail-mass-bounds.md>)
 - [Multi-block vocabulary argmax with (value, lowest index) total order](<./deterministic-multiblock-argmax-lowest-index.md>)
 - [Low-precision screened lm_head with exact rescoring of survivors (Q80P bit-planes, INT8 screen)](<./screened-lm-head-exact-argmax.md>)
 - [Radix-select top-k/top-p/min-p thresholds in one GPU pass, then Gumbel-max](<./radix-select-topk-topp-threshold.md>)

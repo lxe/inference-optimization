@@ -12,6 +12,7 @@ summary: Decide at load time, from measured free memory, how much each consumer 
   smaller card, and check weights + LoRA + graphs + activations before choosing a GPU or container
   size.
 hardware:
+  - Radeon 8060S (gfx1151)
   - RTX 5090 (sm_120)
   - RTX 3090 (sm_86) x2
   - H100 80 GB
@@ -31,6 +32,7 @@ model_features:
   - optional vision tower
   - LoRA slots
 models:
+  - NemoChonk Flash 422B TernaryNet
   - Qwen3.5 0.8B-9B
   - Qwen3.8-27B
   - Qwen3.8-Flash-Next
@@ -74,17 +76,25 @@ projects:
     date: 2026-10-09
     result: gemma-4-31b need 78.3 -> 83 GiB, so it moves off the 80 GB H100 (where vLLM found 6.4 of
       13.8 GiB KV for 16k) to an RTX PRO 6000 (96 GB)
+  - project: hipengine
+    status: default
+    date: 2026-12-30
+    result: >-
+      NemoChonk Flash 422B on gfx1151: the fit check selected five slots and a 15,648-token
+      HTTP limit. Tests exercised both limits. Sampled free host memory stayed above 7.99 GiB.
 lineage:
   origin: Original to the project's projects. Each budget rule came from a failure in that project
     (pocket-engine long-context admission tests, qfnx's v3a vision OOM on the test machine, Bullet
     Train's failed Modal bakes), and no outside source is cited in the commits or transcripts. The
     memory_fraction knob mirrors vLLM's --gpu-memory-utilization.
   credit:
+    - shisa-ai/hipEngine contributors (slot and context sizing)
     - project contributors (pocket-engine sessions)
     - the project team qfnx agent swarm (coordinator + engine agent)
     - project contributors Code (Bullet Train)
   confidence: high
-  source_urls: []
+  source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/53b758b669
 ---
 
 ## What it does
@@ -190,6 +200,12 @@ hundred MiB of the limit.
 
 ## Tradeoffs and pitfalls
 
+- **Solve for slots and context together before uploading weights.** Count shared KV pools
+  once, rollback buffers per slot, and saved prompts against their own retention limit.
+  Include any attached drafter. On a [unified-memory system](https://github.com/shisa-ai/hipEngine/commit/53b758b669),
+  check host headroom too. Reject an explicit configuration that cannot fit rather than
+  silently shortening the advertised context.
+
 - **Every reserve is capacity you do not use.** qfnx's 574 MiB vision reserve cost about 2 tok/s of median decode
   (129.1 -> 127.2 tok/s), because those experts moved off GPU0. Shrink the worst case (streaming, chunking) before
   reserving it, and re-measure the runtime reserve (qfnx cut 256 to 128 MiB after measuring ~10 MiB of growth).
@@ -215,6 +231,10 @@ hundred MiB of the limit.
   sleeps.
 
 <!-- BEGIN GENERATED REFERENCES -->
+
+## References
+
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipEngine/commit/53b758b669>)
 
 ## Related techniques
 

@@ -9,6 +9,7 @@ summary: When the rows of one equal-length prefill cohort share a token prefix, 
   checkpoint into every member, then batch only the distinct suffixes, so a burst of requests with
   the same system prompt pays for it once even with an empty cache.
 hardware:
+  - Radeon 8060S (gfx1151)
   - RTX 5090 (sm_120)
 hardware_features:
   - none specific; paged KV with shared immutable pages
@@ -16,6 +17,8 @@ model_features:
   - hybrid Gated DeltaNet + full attention layers (Qwen3.5)
   - recurrent GDN state and short causal-conv history that must be checkpointed rather than paged
 models:
+  - Qwen3.6-35B-A3B UD-Q4_K_M
+  - Qwen3.8-Flash-Next UD-Q4_K_XL
   - Qwen3.5-0.8B
   - Qwen3.5-2B
   - Qwen3.5-4B
@@ -34,17 +37,28 @@ projects:
     date: 2026-10-11
     result: "8 x 80-token prompts sharing 64 tokens: 192 positions computed instead of 640; empty-cache
       batch output 512 -> 575 tok/s (0.8B), 399 -> 460 (2B), 196 -> 243 (4B), F32, RTX 5090"
+  - project: hipengine
+    status: adopted
+    date: 2026-12-21
+    result: >-
+      gfx1151 Qwen3.6, three prompts sharing 256 tokens with 16-token suffixes:
+      1.206 -> 0.709 s, identical IDs. Flash-Next at capacity two, 4,096 shared plus
+      16: 14.394 -> 10.625 s with identical output. Off-grid splits can change logits.
 lineage:
   origin: Implemented in the project's switchyard engine by a Codex agent (the tested revision,
     2026-10-11). Its design doc cites SGLang's radix cache as the reference for longest-prefix
     matching and protected references; deduplicating identical prefixes inside one batch, before any
     cache entry exists, is this engine's addition on top of that bounded checkpoint map.
   credit:
+    - shisa-ai/hipEngine contributors (cohort admission)
     - the project team
     - switchyard Codex agent
     - SGLang team (radix cache / RadixAttention)
   confidence: medium
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/73ac60b574
+    - https://github.com/shisa-ai/hipEngine/commit/4445d9d378
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md
     - https://docs.vllm.ai/en/stable/design/hybrid_kv_cache_manager/
     - https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/radix_cache.py
 ---
@@ -111,6 +125,14 @@ when the cohort is a single request.
 
 ## Results
 
+The [gfx1151 cohort experiment](https://github.com/shisa-ai/hipEngine/commit/73ac60b574)
+also tested a shorter shared prefix on Flash-Next: 512 shared tokens plus 16 took
+2.473 s instead of 2.850 s. Top-1 matched but top log probabilities changed by −0.020
+and −0.003. Saving at an off-grid boundary can change the chunk shape and arithmetic.
+The [later coordinator](https://github.com/shisa-ai/hipEngine/commit/4445d9d378) also
+uses waiting prompts to find a useful split: a follower can wait for the common state
+rather than duplicating a leader's prefill before that state reaches the cache.
+
 From the RTX 5090 receipt (`docs/receipts/native-paged-prefix-rtx5090.json`): eight 80-token prompts sharing 64
 leading tokens, 16 generated tokens per row, three F32 samples per case, alternating the uncached baseline, an empty
 cache and its immediate repeat. All generated sequences match the uncached path.
@@ -155,6 +177,7 @@ common prefix.
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/73ac60b574>), [Citation 2](<https://github.com/shisa-ai/hipEngine/commit/4445d9d378>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md>)
 - [Hybrid KV Cache Manager - vLLM](<https://docs.vllm.ai/en/stable/design/hybrid_kv_cache_manager/>)
 - [sgl-project/sglang](<https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/radix_cache.py>)
 

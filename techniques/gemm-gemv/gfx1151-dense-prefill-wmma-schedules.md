@@ -24,6 +24,8 @@ model_features:
   - W8A16 and BF16 dense prefill projections
   - single-request prefill chunks
 models:
+  - Qwen4-35B-A3B UD-Q4_K_XL
+  - Qwen3.8-27B Q4_K_M
   - Ornith-1.5-35B-A3B Q4_K_M (Qwen3.5-MoE family, gfx1151)
   - NemoChonk-Nano-95B-A7B-Preview (gfx1151)
 bottleneck: compute
@@ -48,6 +50,23 @@ projects:
     status: default
     date: 2026-12-19
     result: "gfx1151 NemoChonk 256x64 BF16 and W8 prefill tiles with uint4 staging and coalesced epilogue: 512 466.9 -> 457.7 ms (1096.6 -> 1118.5 tok/s, +2.0%), 1024 769.0 -> 753.7 ms (1331.7 -> 1358.5 tok/s, +2.0%), 4096 3214.8 -> 3162.3 ms (1274.1 -> 1295.3 tok/s, +1.6%); AR/MTP generated IDs identical; rejected 128x128 and 256x128 BF16 tiles were slower"
+  - project: hipengine
+    status: default
+    date: 2026-12-22
+    result: >-
+      gfx1151 Qwen3.8-27B: using Q5T16 instead of the source-F16 kernel cut prefill
+      with log probabilities from 5,528 to 2,481 ms at 579 tokens, 8,493 to 3,244 at
+      1,020 and 20,259 to 7,516 at 2,020. Sampled prefill at 2,019 tokens fell from
+      22,304 to 7,649 ms. A separate 1,024-row cap cut the two longest cases to
+      6,419 and 6,407 ms. Shorter prompts and the uncapped MoE model were unchanged.
+  - project: hipengine
+    status: default
+    date: 2026-12-27
+    result: >-
+      gfx1151 Qwen4-35B-A3B UD-Q4_K_XL: FP16 WMMA for dense BF16 and FP32 projections
+      from 64 rows raised prefill by 15% at 384 tokens and 18% at 500. At 512, 1,024
+      and 4,096 tokens other kernels ran and rates differed by at most 0.2%. Across 52
+      texts, ΔNLL vs strict was +0.0016 ± 0.0041 nats/token; retrieval was 16/16.
 lineage:
   origin: Original to shisa-ai/hipEngine's gfx1151 dense prefill work; the Q5_K reuse schedule
     adapted the Loom Ornith projection to native BF16 WMMA, the Q6_K schedule mirrored Loom's
@@ -58,10 +77,13 @@ lineage:
   confidence: high
   source_urls:
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/quant/gguf_k_gemv.hip
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/quant/gguf_q6_k_t16_gemv.hip
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/linear/dense_gemv.hip
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/quant/w8a16_linear.hip
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kernels/hip_gfx1100/quant/gguf_k_gemv.hip
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kernels/hip_gfx1100/quant/gguf_q6_k_t16_gemv.hip
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kernels/hip_gfx1100/linear/dense_gemv.hip
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kernels/hip_gfx1100/quant/w8a16_linear.hip
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-22-source-f16-prefill-removal-tH2uwYlh0h69.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-22-whole-prompt-row-cap-i5b5RVbvw7h3.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-35b-dense-f16-retest-4IvZDW6w8gu5.md
 ---
 
 ## What it does
@@ -110,6 +132,20 @@ chunks keep the old paths because padding a 256-row tile wastes more work than i
 
 ## Results
 
+**Two different FP16 dispatch decisions on gfx1151.** On Qwen3.8, a [source-F16 kernel](https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-22-source-f16-prefill-removal-tH2uwYlh0h69.md)
+intercepted the 6144 × 5120 Q5T16 state-space output at 512 rows and above. Plain
+requests used 256-row chunks and never hit it. Removing that dispatch preserved
+tokens and log probabilities in all nine requests. The [separate row cap](https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-22-whole-prompt-row-cap-i5b5RVbvw7h3.md)
+preserved the tokens but moved log probabilities by up to 0.048.
+
+On Qwen4, [FP16 WMMA for dense projections](https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-35b-dense-f16-retest-4IvZDW6w8gu5.md)
+helped at intermediate lengths. Two alternating runs per variant gave:
+
+| Prompt tokens | Previous kernel (tok/s) | FP16 WMMA (tok/s) |
+|---:|---:|---:|
+| 384 | 1,462.5 / 1,462.8 | 1,691.0 / 1,687.9 |
+| 500 | 1,567.4 / 1,567.1 | 1,852.6 / 1,845.8 |
+
 | Measurement (gfx1151) | Before | After |
 |---|---:|---:|
 | Ornith Q4_K_M live prefill (raw Q5_K 256x4096x2048) | 458.45 tok/s | 552.00 tok/s (+20.4%) |
@@ -142,7 +178,7 @@ IDs were identical before and after.
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/quant/gguf_k_gemv.hip>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/quant/gguf_q6_k_t16_gemv.hip>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/linear/dense_gemv.hip>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1100/quant/w8a16_linear.hip>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kernels/hip_gfx1100/quant/gguf_k_gemv.hip>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kernels/hip_gfx1100/quant/gguf_q6_k_t16_gemv.hip>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kernels/hip_gfx1100/linear/dense_gemv.hip>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kernels/hip_gfx1100/quant/w8a16_linear.hip>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-22-source-f16-prefill-removal-tH2uwYlh0h69.md>), [Citation 7](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-22-whole-prompt-row-cap-i5b5RVbvw7h3.md>), [Citation 8](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-35b-dense-f16-retest-4IvZDW6w8gu5.md>)
 
 ## Related techniques
 

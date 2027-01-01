@@ -9,6 +9,7 @@ summary: Compile JSON-schema, regex, choice, Lark and tool-call grammars with ll
   the step launches, and apply the bitmask on the GPU inside the existing penalty kernel, so
   constrained decoding adds no extra kernel and no per-step logits readback.
 hardware:
+  - Radeon 8060S (gfx1151)
   - RTX 5090 (sm_120a)
   - H100 (sm_90a)
   - H200 (sm_90a)
@@ -25,6 +26,7 @@ model_features:
   - Hermes JSON tool-call format
   - special tokens for <tool_call> and </think>
 models:
+  - Qwen4-35B-A3B UD-Q4_K_XL (grammar-aware MTP admission)
   - Qwen3.5 0.8B-9B
   - Qwen3.8-27B
 bottleneck: latency/launch
@@ -43,6 +45,13 @@ projects:
     result: "RTX 5090, Qwen3.5-9B Q4_K_M, JSON output on every request at 64 in flight: 2,014 -> 2,256
       tok/s after masks went parallel (plain 2,211 in the same run); later receipt: 2,372 plain vs
       2,196 json_object at 64, 177 vs 173 at 1"
+  - project: hipengine
+    status: default
+    date: 2026-12-29
+    result: >-
+      Qwen4 gfx1151, one request at a time: allow drafting only when the MTP provider
+      verifies the grammar and processed argmax is available. Tool tasks passed 63/76
+      in both arms. A 15-task subset took 53 -> 30 s. Replies can differ.
 lineage:
   origin: llguidance, the constrained-decoding library from the guidance-ai project; the request
     surface copies OpenAI's response_format/tools API and vLLM's
@@ -50,12 +59,14 @@ lineage:
     masks on all host cores and folding them into the penalty kernel is pocket-engine's own
     integration.
   credit:
+    - shisa-ai/hipEngine contributors (grammar-aware speculative admission)
     - guidance-ai (llguidance)
     - OpenAI (API shape)
     - vLLM (guided_* params, processed logprobs, tool_choice none behaviour)
     - project contributors (pocket-engine integration)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/db3dff321d
     - https://github.com/guidance-ai/llguidance
 ---
 
@@ -161,7 +172,14 @@ constrained request, which costs most on small models where drafting is a large 
 
 ## Results
 
-All numbers are pocket-engine on an RTX 5090 with Qwen3.5-9B Q4_K_M, closed-loop load from `scripts/load.py`.
+**Drafting under a grammar.** [hipEngine's Qwen4 router](https://github.com/shisa-ai/hipEngine/commit/db3dff321d)
+allows drafting when the provider can verify the grammar and the engine supports
+`processed_argmax`. The verifier applies the constraint before choosing the next
+token. With and without drafting, Qwen4 passed 63 of 76 tool tasks. Replies could differ.
+On 15 questions, throughput rose from 27.8 to 37.7 tok/s. On a new 4,336-token prompt,
+the first call instead took 5.0 vs 4.0 s because the drafter also read the prompt.
+
+The following numbers are pocket-engine on an RTX 5090 with Qwen3.5-9B Q4_K_M, closed-loop load from `scripts/load.py`.
 
 | Measurement | Plain | Constrained | Source |
 |---|---:|---:|---|
@@ -185,10 +203,9 @@ the batch shape; the remaining gap was not broken down further.
 
 ## Tradeoffs and pitfalls
 
-- **Constrained and logprob requests never draft.** That is a correctness simplification, not a law: masks for
-  draft positions would have to be computed along the draft chain. With `--ngram` or `--mtp` on, plain rows draft
-  and constrained rows do not, so expect the gap to plain decoding to grow on setups where speculation is a big win
-  (not measured; the published receipt ran without drafting).
+- **In pocket-engine, constrained and logprob requests never draft.** Constrained drafting
+  would require a mask at each draft position. With `--ngram` or `--mtp`, plain rows
+  can draft while constrained rows cannot. The published comparison ran without drafting.
 - **Grammar errors must not stall the batch.** If `compute_mask` fails, the row gets an all-zero mask so the step
   still runs; the error surfaces when `finish` checks the token. Catch schema errors at admission with
   `Matcher::get_error()` so bad requests get a 400 instead of a mid-stream failure.
@@ -214,6 +231,7 @@ the batch shape; the remaining gap was not broken down further.
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipEngine/commit/db3dff321d>)
 - [guidance-ai/llguidance](<https://github.com/guidance-ai/llguidance>)
 
 ## Related techniques

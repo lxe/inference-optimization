@@ -1,6 +1,6 @@
 ---
 id: drafter-choice-and-draft-depth
-name: Drafter choice before draft width - a heavier drafter, MTP and per-type caps all lose
+name: Drafter choice before draft width on three MI50s and a Radeon 8060S
 category: speculative
 secondary_categories:
   - serving-system
@@ -13,10 +13,12 @@ summary: On 3x AMD Instinct MI50 the drafter's payoff is decided before any widt
   between cells with a paired mean of +0.010 ms (+0.044 median, 12 of 24 negative) and per-type width
   policy lost 0.85 and 2.54 ms per token in prose; a forced 16-row window lost 18.1%. The block drafter
   at three drafts is the only configuration that pays, and prefilling it is free (+0.07 to +0.23%).
+  On a Radeon 8060S, the faster drafter depended on prompt length and concurrency.
 hardware:
   - 3x AMD Instinct MI50 (gfx906, wave64, 32 GB VRAM)
   - host with 256 GB RAM, RAM disk for the active pack, NVMe for the pack
   - PCIe host-to-device copies, no peer-to-peer
+  - Radeon 8060S (gfx1151)
 hardware_features:
   - wave64 execution model without matrix cores
   - three-stage layer split with the handoff across the host
@@ -28,8 +30,11 @@ model_features:
   - greedy serving at temperature 0, top_p 1
 models:
   - GLM-5.3-Flash (IQ2_S tier)
+  - Qwen4-35B-A3B UD-Q4_K_XL
+  - Qwen3.8-27B Q4_K_M
 bottleneck: latency
 related:
+  - target-aligned-chunked-drafter-prefill
   - dflash-block-diffusion-drafter
   - native-mtp-chained-self-speculation
   - cost-model-per-step-draft-length
@@ -39,6 +44,7 @@ related:
   - two-rows-per-wave-drafter-body-gemv
   - pipeline-parallel-layer-split
   - trajectory-gate-bit-exact-ab-comparison
+  - shared-verify-rows-across-requests
 projects:
   - project: other:project-maya
     status: rejected
@@ -113,8 +119,22 @@ projects:
       measured 74.7% (61.7 prose_de to 84.5 refactor) and 18.95-26.03 ms per token, a 37% span; Q8 moved
       the result by -1.7%; MTP reached 93.4% acceptance but 24.46 ms per token at 1.93 tokens per step,
       54.5 t/s at best; Q8 against Q4 ranged +5.6% (agent_loop) to -2.5% (prose_en)"
+  - project: hipengine
+    status: default
+    date: 2026-12-29
+    result: >-
+      Radeon 8060S Qwen4-35B, one request: DFlash2 94.0 tok/s against 84.3 for the MTP head
+      over nine prompts. DFlash2 was slower for answers about documents of 3,000 tokens or
+      more.
+  - project: hipengine
+    status: rejected
+    date: 2026-12-30
+    result: >-
+      Radeon 8060S Qwen3.8-27B: MTP stayed the default. DFlash2 averaged 1.08, 1.06, 1.03 and
+      0.89 times the MTP head's speed at 1, 2, 4 and 8 requests and requires loading a
+      second model.
 lineage:
-  origin: This entry is the project's own measurement chain on three MI50 cards. It exists because the
+  origin: The original entry is Project Maya's measurement chain on three MI50 cards. It exists because the
     drafter on this rig was first improved by adding accuracy - a heavier block drafter, more verified
     rows, per-text-type caps - and every one of those lost to the smaller drafter at three drafts. The
     MTP comparison comes from a second engine in the same fleet where a native MTP head was the only
@@ -122,12 +142,18 @@ lineage:
   credit:
     - Bman0815 (@Bman0815, Project Maya MI50 measurements)
     - DeepSeek V4.1 Flash (1017), entry drafting from measured data
+    - shisa-ai/hipEngine contributors (Radeon 8060S comparisons)
   confidence: high
   source_urls:
     - https://github.com/mw00/project-maya
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-qwen4-dflash2-gfx1151-t4Lq9WcVx2Ns.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-qwen4-drafter-crossover-Hn2vC8sYpD4m.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-27b-dflash2-against-mtp-1-to-8-requests-5zPfphSkPmKk.md
 ---
 
 ## What it does
+
+### Project Maya on three MI50 cards
 
 Speculative decoding is usually tuned at the window: how many rows to verify, where to cut. On this rig
 that tuning is nearly exhausted - the production path runs a four-row window with a confidence cut and a
@@ -242,7 +268,7 @@ this path, and it costs nothing to keep it loaded for long prompts.
 ## Why it fits the hardware and the model
 
 Three properties of this box make drafter choice dominate drafter tuning. There is no matrix core on
-gfx906, so every extra verified row is CUDA-core work on all three cards rather than a tensor-core
+gfx906, so every extra verified row is vector work on all three cards rather than a tensor-core
 formality. The cards have no peer-to-peer path, so a longer draft round adds cross-device handoffs that
 cannot overlap with the window. And the model is MoE-routed, so a verified row wakes experts and costs
 close to a decode step - which caps how much acceptance a wider window can buy back.
@@ -255,6 +281,21 @@ its decode multiplier is real, but its step is 2.26x the cost of a plain step, w
 lose on wall time when the answer is short relative to the prompt.
 
 ## Results
+
+### MTP or DFlash2 on a Radeon 8060S (hipEngine)
+
+**Qwen4-35B, one request.** On [nine prompts × 160 tokens](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-qwen4-dflash2-gfx1151-t4Lq9WcVx2Ns.md), DFlash2 ran at 94.0 tok/s versus 84.3 for MTP (best of two). Its 2,048-token window
+matters when the answer depends on earlier text. In a [document test](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-qwen4-drafter-crossover-Hn2vC8sYpD4m.md)
+with 192 greedy outputs and one run per case, DFlash2 led on questions at 2,000 tokens
+(71.5 versus 67.0 tok/s) but trailed at 8,000 (64.3 versus 72.1). Unrelated code and story
+tasks still favored DFlash2 by 5–15%.
+
+**Qwen3.8-27B, several requests.** In the [corrected comparison](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-27b-dflash2-against-mtp-1-to-8-requests-5zPfphSkPmKk.md),
+four simultaneous code edits favored DFlash2 (63.7 versus 49.3 tok/s); eight favored MTP
+(48.9 versus 44.0). These are median aggregate rates over three runs including prefill,
+with 256 output tokens per edit. MTP remained the default and needs no second model.
+
+### Three MI50 cards
 
 | project | variant | conditions | result |
 |---|---|---|---|
@@ -291,8 +332,9 @@ lose on wall time when the answer is short relative to the prompt.
 - **MTP is a different trade, not a better drafter.** 1.184x on decode, but a 2.26x step cost turns into
   +12.9% wall time on a long prompt with a short answer, and 14.9% of prefill is lost to the speculative
   path.
-- **Prefill is not where the drafter costs.** +0.07, -0.08 and +0.23% at three prompt lengths, while
-  decode gained 8-10 ms per token. Do not budget the drafter as a prefill cost.
+- **Prefill is not where the MI50 block drafter costs.** +0.07, -0.08 and +0.23% at three prompt lengths, while
+  decode gained 8-10 ms per token. A drafter that forces smaller [target chunks](<./target-aligned-chunked-drafter-prefill.md>)
+  can instead dominate prompt time.
 - **Read the log before tuning.** The production acceptance series was 43.1% at 12k and 46.6% at 32k,
   with suffix drafts at 80.6% - a very different picture from the 75% first-position figure, and the
   reason a single acceptance number is a bad target.
@@ -305,9 +347,11 @@ lose on wall time when the answer is short relative to the prompt.
 ## References
 
 - [mw00/project-maya](<https://github.com/mw00/project-maya>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-qwen4-dflash2-gfx1151-t4Lq9WcVx2Ns.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-qwen4-drafter-crossover-Hn2vC8sYpD4m.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-27b-dflash2-against-mtp-1-to-8-requests-5zPfphSkPmKk.md>)
 
 ## Related techniques
 
+- [Match drafter prompt appends to target prefill chunks](<./target-aligned-chunked-drafter-prefill.md>)
 - [DFlash/DFlash2 block-diffusion drafter](<./dflash-block-diffusion-drafter.md>)
 - [Native MTP-layer self-speculation chained for multiple drafts](<./native-mtp-chained-self-speculation.md>)
 - [Per-step draft/verify length from acceptance estimate and profiled cost curve](<./cost-model-per-step-draft-length.md>)
@@ -317,5 +361,6 @@ lose on wall time when the answer is short relative to the prompt.
 - [Two weight rows per wave in a small-batch drafter-body GEMV, dispatched per quant format](<../gemm-gemv/two-rows-per-wave-drafter-body-gemv.md>)
 - [Pipeline-parallel layer split across GPUs (PP2, contiguous layer blocks)](<../multi-gpu/pipeline-parallel-layer-split.md>)
 - [Trajectory gate (compare only A/B arms that produced the same answer text)](<../methodology/trajectory-gate-bit-exact-ab-comparison.md>)
+- [Allocating one draft check across several requests](<./shared-verify-rows-across-requests.md>)
 
 <!-- END GENERATED REFERENCES -->

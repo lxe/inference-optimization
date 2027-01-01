@@ -10,6 +10,7 @@ summary: Treat an unexpectedly fast arm as a correctness alarm until both arms p
   token-loop and cache-hit counts, and accepted rows. A speed gain produced by skipping real
   computation is not an optimization.
 hardware:
+  - Radeon Pro W7900 (gfx1100)
   - AMD Radeon 8060S / Strix Halo (gfx1151)
 hardware_features:
   - MoE routed-expert prefill
@@ -18,6 +19,7 @@ model_features:
   - MoE routing whose active-expert count is observable
   - PARO / WMMA and GEMV prefill routes
 models:
+  - Muse-Glimmer-1.5-30B UD-Q4_K_XL
   - Qwen4-35B-A3B
   - Qwen3.5-35B-A3B
 bottleneck: compute
@@ -27,20 +29,33 @@ related:
   - public-route-benchmark-provenance-and-baseline-scoping
   - mechanical-isolated-cache-rocprof-workflow
   - gate-arm-distinctness-and-route-engagement
+  - lossless-uniform-q4k-compact-layout
+  - drafter-only-changes-under-greedy-verify
 projects:
   - project: hipengine
     status: default
     date: 2026-12-04
     result: "Original WMMA vs GEMV table claimed GEMV won by -44.1% at 1K (4509 vs 2521 tok/s), -35.2% at 4K (4296 vs 2785) and -6.5% at 512 (1300 vs 1216), but WMMA-off rows at 1K+ had finite_prefill_logits false (100% NaN logits) and NaN propagation collapsed MoE routing; corrected finite=true comparison was ~1230 vs ~2185 tok/s at 512 (WMMA +78%), ~2521 vs ~2619 at 1K (+4%) and ~2785 vs ~2521 at 4K (-9%); the 512 GEMV arm was also non-deterministically NaN because bf16 accumulation could overflow. An earlier Qwen RoPE bug produced 3231 tok/s 4K prefill that routed ~24 experts/layer instead of ~213 and repeated tokens; after the fix the prompt activated ~213 experts/layer and slowed down. The harness now warns on non-finite logits and marks validation false when finite_prefill_logits or decode_step_graph_validation is false."
+  - project: hipengine
+    status: default
+    date: 2026-12-29
+    result: >-
+      W7900 Glimmer 1.5: a draft kernel cut local time by 23% but added six verification
+      rounds over 42 requests. Wall time changed by 0.24%, below the 0.30% threshold.
 lineage:
   origin: "Compiled in hipEngine from its WMMA/GEMV evaluation audit and Qwen RoPE regression; the lesson generalizes any speed comparison where correctness gates are not part of the timed-arm contract."
   credit:
     - shisa-ai/hipEngine contributors
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-27b-dflash2-against-mtp-1-to-8-requests-5zPfphSkPmKk.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-long-copies-xFjYHeRLz8p6.md
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/LESSONS-LEARNED.md
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/OPTIMIZATION.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/LESSONS-LEARNED.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/OPTIMIZATION.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-coeff-wg26-CzwOQojta0yn.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-coeff-wg8-6PnPXFQxbZDI.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-fp16-product-vZ636xGyPZ1U.md
 ---
 
 ## What it does
@@ -95,7 +110,33 @@ activated roughly 213 experts per layer and the speed fell. The benchmark harnes
 warning for non-finite logits and sets `Validation` false when `finite_prefill_logits` or
 `decode_step_graph_validation` is false.
 
+### Rounding can change the number of draft rounds
+
+In speculative decoding, two kernels can produce the same final text but propose different
+drafts. The target then runs a different number of rounds, and kernel time no longer predicts
+total time. hipEngine measured three such changes on Glimmer 1.5 on a W7900, over 42 requests:
+
+| Change | Local time | Rounds | Total time (s) |
+|---|---:|---:|---:|
+| [Draft coefficients, 16 → 26 waves](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-coeff-wg26-CzwOQojta0yn.md) | 0.5150 → 0.3976 ms per draft | 1,185 → 1,191 | 45.994 → 46.105 |
+| [Draft coefficients, 16 → 8 waves](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-coeff-wg8-6PnPXFQxbZDI.md) | 0.5166 → 0.3945 ms per draft | 1,185 → 1,179 | 45.906 → 45.605 |
+| [Exact → rounded FP16 weight products](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-fp16-product-vZ636xGyPZ1U.md) | 33.024 → 32.469 ms per round | 1,185 → 1,293 | 46.823 → 49.650 |
+
+The 26-wave kernel cut local time by 23% but gave no measurable generation gain. The
+0.24% increase in wall time was below the 0.30% threshold. The eight-wave kernel benefited
+from faster rounds and fewer rounds. On 14 other prompts the round count stayed at 1,698, so only
+the kernel gain carried over: 58.454 → 58.258 s.
+
+Report rounds, time per round and total time together. Test on prompts that were not used to
+choose the kernel, because a small change in rounds may not repeat.
+
 ## Tradeoffs and pitfalls
+
+- **Check the effective limit.** A [seven versus fifteen token copy test](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-long-copies-xFjYHeRLz8p6.md)
+  compared seven against seven: two downstream caps still applied. Log widths at the verifier.
+- **Control prefix reuse and overlap.** Partial cache hits and staggered starts distorted a
+  [Qwen3.8-27B drafter comparison](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-27b-dflash2-against-mtp-1-to-8-requests-5zPfphSkPmKk.md).
+  The rerun used fresh servers and prompts, simultaneous starts and rotated arm order.
 
 - **A speedup from less work is not always invalid.** A legitimate sparse or speculative route
   may do less work by design; the gate is to prove the work reduction is intended and that
@@ -112,7 +153,7 @@ warning for non-finite logits and sets `Validation` false when `finite_prefill_l
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/docs/LESSONS-LEARNED.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/docs/OPTIMIZATION.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-27b-dflash2-against-mtp-1-to-8-requests-5zPfphSkPmKk.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-long-copies-xFjYHeRLz8p6.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/LESSONS-LEARNED.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/docs/OPTIMIZATION.md>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-coeff-wg26-CzwOQojta0yn.md>), [Citation 7](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-coeff-wg8-6PnPXFQxbZDI.md>), [Citation 8](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-glimmer-fp16-product-vZ636xGyPZ1U.md>)
 
 ## Related techniques
 
@@ -121,5 +162,7 @@ warning for non-finite logits and sets `Validation` false when `finite_prefill_l
 - [Benchmark through the public route, record resolved provenance, and scope historical baselines](<./public-route-benchmark-provenance-and-baseline-scoping.md>)
 - [Mechanical isolated-cache rocprof workflow with compiler-activity and cache-mutation guards](<./mechanical-isolated-cache-rocprof-workflow.md>)
 - [Verify that benchmark variants run distinct code paths](<./gate-arm-distinctness-and-route-engagement.md>)
+- [Lossless compact Q4_K layout for matrices with uniform block factors](<../quant-weights/lossless-uniform-q4k-compact-layout.md>)
+- [Drafter-only changes are lossless under greedy verification](<./drafter-only-changes-under-greedy-verify.md>)
 
 <!-- END GENERATED REFERENCES -->

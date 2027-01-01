@@ -7,9 +7,8 @@
     "dev": "vite --host 127.0.0.1",
     "build": "npm run catalog && tsc --noEmit && vite build && node scripts/build-notices.mjs",
     "start": "node server.mjs",
-    "test": "node --test tests/*.test.mjs",
+    "test": "npm run catalog && node --test tests/*.test.mjs",
     "catalog": "node scripts/build-catalog.mjs",
-    "pretest": "npm run catalog",
     "test:browser": "node scripts/test-browser.mjs"
   },
   "dependencies": {

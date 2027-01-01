@@ -12,6 +12,7 @@ summary: Group routed token-expert pairs by expert into 64-row chunks, decode ea
   path for exact MTP verification; gfx1151 NemoChonk prefill improved 36-47% with bitwise-identical
   logits.
 hardware:
+  - Radeon Pro W7900 (gfx1100)
   - Radeon 8060S (gfx1151, Strix Halo RDNA3.5 APU)
 hardware_features:
   - WMMA with FP16/BF16 operands and FP32 accumulation
@@ -23,9 +24,10 @@ model_features:
   - sorted token-expert pair grouping
   - production prefill and exact speculative verification
 models:
-  - NemoChonk-Nano-95B-A7B-Preview (gfx1151)
+  - NemoChonk-Nano-95B-A7B-Preview (gfx1151 and gfx1100)
 bottleneck: compute
 related:
+  - int4-g128-routed-expert-wmma
   - gfx1151-moe-tile64-live-row-gating
   - gfx1151-selected-t16-chunk8-decode
   - w8a16-rowtile-trunk-and-lm-head
@@ -37,6 +39,14 @@ projects:
     status: default
     date: 2026-12-19
     result: "gfx1151 NemoChonk real checkpoint, scripts/nemochonk_bench.py --prefill-lengths 512,1024,4096 --repeats 3: 512 636.7 -> 466.9 ms (804.1 -> 1096.6 tok/s, +36.4%); 1024 1129.7 -> 769.0 ms (906.4 -> 1331.7 tok/s, +46.9%); 4096 4721.5 -> 3214.8 ms (867.5 -> 1274.1 tok/s, +46.9%); root logits bitwise identical (max abs diff 0.0), AR/MTP generated IDs unchanged"
+  - project: hipengine
+    status: default
+    date: 2026-12-26
+    result: >-
+      NemoChonk gfx1100 grouped MXFP4 byte-permute decode: 3.243 -> 2.706 ms grouped GPU; MTP
+      12.672 -> 12.123 ms/token, AR 15.236 -> 14.682. Grouped staging cut first token at
+      36/64/65 tokens 2,021/3,618/691 -> 235/443/689 ms. Small-row kernels: trunk
+      4.94 -> 4.18 ms; 3/4/8-row experts 197/253/487 -> 140/177/305 us.
 lineage:
   origin: Original to shisa-ai/hipEngine's NemoChonk gfx1151 prefill work; it widens the sorted
     MXFP4 WMMA owner from 16-row to 64-row expert chunks while retaining the exact 16-row scalar
@@ -46,9 +56,12 @@ lineage:
   confidence: high
   source_urls:
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1151/nemochonk.hip
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/nemochonk_device.py
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/model-cards/MODEL-NEMOCHONK.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kernels/hip_gfx1151/nemochonk.hip
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/runtime/nemochonk_device.py
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/model-cards/MODEL-NEMOCHONK.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-nemochonk-grouped-perm-CfIJ8ULieedS.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-nemochonk-grouped-staging-V1k1yU8v5Jur.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-nemochonk-small-row-kernels-Pds2Qkne9Fme.md
 ---
 
 ## What it does
@@ -89,6 +102,11 @@ geometry or its arithmetic.
 
 ## Results
 
+The W7900 grouped path serves short inputs, not the sorted prefill comparison below.
+The 64/65-token boundary makes a useful control: staging cut median time to first
+token from 3,618 to 443 ms at 64 tokens but only from 691 to 689 ms at 65. Check
+both sides of a dispatch threshold before generalizing from one prompt length.
+
 | Prefill length (gfx1151, NemoChonk, repeats 3) | Before | After | Change |
 |---|---:|---:|---:|
 | 512 tokens | 636.7 ms (804.1 tok/s) | 466.9 ms (1096.6 tok/s) | +36.4% |
@@ -116,10 +134,11 @@ reference within the BF16 precision class.
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1151/nemochonk.hip>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/nemochonk_device.py>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/main/docs/model-cards/MODEL-NEMOCHONK.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kernels/hip_gfx1151/nemochonk.hip>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/runtime/nemochonk_device.py>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/model-cards/MODEL-NEMOCHONK.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-nemochonk-grouped-perm-CfIJ8ULieedS.md>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-nemochonk-grouped-staging-V1k1yU8v5Jur.md>), [Citation 7](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-nemochonk-small-row-kernels-Pds2Qkne9Fme.md>)
 
 ## Related techniques
 
+- [INT4 group-128 routed experts on FP16 matrix units with once-per-chunk row staging](<./int4-g128-routed-expert-wmma.md>)
 - [LDS-staged 64-row selected-MoE prefill with live 16-row group gating, unroll-1 VGPR cut, and next-K prefetch](<./gfx1151-moe-tile64-live-row-gating.md>)
 - [gfx1151 T16 selected/dense decode owners with 8-consecutive-K chunks and 16 output columns per wave](<../quant-weights/gfx1151-selected-t16-chunk8-decode.md>)
 - [Per-channel W8A16 dense trunk and LM head with bitwise rowtile verification](<../quant-weights/w8a16-rowtile-trunk-and-lm-head.md>)

@@ -33,6 +33,7 @@ models:
   - Mistral-5-Flash-422B-A24B
 bottleneck: memory bandwidth
 related:
+  - deferred-recurrent-state-writes
   - snapshot-recurrent-state-rollback
   - gdn-state-half-precision-storage-fp32-math
   - ple-conv-history-rewind-by-recompute
@@ -193,6 +194,7 @@ it there.
 
 ## Related techniques
 
+- [Defer recurrent state writes with a ring of rank-one updates](<./deferred-recurrent-state-writes.md>)
 - [Snapshot-based recurrent/conv state rollback after rejected drafts](<./snapshot-recurrent-state-rollback.md>)
 - [Half-precision (FP16/BF16) Gated DeltaNet recurrent state with FP32 math](<./gdn-state-half-precision-storage-fp32-math.md>)
 - [PLE conv history rewind by recompute for speculative rollback](<../speculative/ple-conv-history-rewind-by-recompute.md>)

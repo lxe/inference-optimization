@@ -5,7 +5,12 @@ category: launch-fusion
 secondary_categories:
   - serving-system
   - low-level-gpu
-summary: "Admit a single-slot whole-step graph capture only when the request has enough remaining decode transitions in the current attention mode to repay capture, retain one executable per attention mode, reuse an existing graph regardless of the remaining-step floor, and fall back to segmented graphs or HIP when the budget or capability is missing; on gfx1151 this cut Qwen4-35B-A3B and Muse Glimmer 1.5 request times and required scratch-free attention for native PM4."
+summary: >-
+  Capture a whole decode step only if enough steps remain in the same attention mode
+  to repay capture. Reuse an existing graph even on short requests; otherwise fall back
+  to segmented graphs or HIP. On gfx1151, Qwen4 and Muse Glimmer needed scratch-free
+  attention for native PM4 replay. A fixed grid that reads the live length can let
+  more steps share one recording.
 hardware:
   - AMD Radeon 8060S / Strix Halo (gfx1151, 120 GiB unified memory)
 hardware_features:
@@ -21,6 +26,7 @@ model_features:
 models:
   - Qwen4-35B-A3B (UD-Q4_K_XL)
   - Muse Glimmer 1.5 30B (UD-Q4_K_XL)
+  - Qwen3.8-Flash-Next UD-Q4_K_XL
 bottleneck: latency/launch
 related:
   - cuda-graph-per-decode-step-shape
@@ -43,24 +49,37 @@ projects:
     status: rejected
     date: 2026-12-20
     result: "Qwen4-35B-A3B gfx1151 capture on the first eligible transition regardless of remaining budget: fresh 92+9 ABBA 475.82 -> 624.29 -> 619.21 -> 495.01 ms, paying cold capture on a short request; rejected in favor of the 96-transition budget"
+  - project: hipengine
+    status: rejected
+    date: 2027-01-01
+    result: >-
+      Flash-Next on gfx1151: recording draft checks at load added 10 s and saved
+      little per check. Plain steps kept their recordings.
 lineage:
   origin: "Built in hipEngine to reuse the existing single-slot whole-step PM4 replay path on gfx1151 without selecting the W7900 split-attention kernel; capture admission and per-attention-mode retention were added after measuring capture cost against request lifetime."
   credit:
     - shisa-ai/hipEngine contributors
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/commit/3d8d5e0c09
+    - https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-qwen4-layer-graphs-off-S2QORrxAQ8mk.md
+    - https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-flash-next-check-graphs-EGhnS5DVFkZR.md
+    - https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-flash-next-recordings-tpSwg9zpNg9Q.md
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/qwen4_exp_step_replay.py
-    - https://github.com/shisa-ai/hipEngine/blob/main/benchmarks/EXPERIMENTS.md
+    - https://github.com/shisa-ai/hipEngine/blob/8a564e5e6dbd18ed1e1fb29ef4258744da092603/hipengine/runtime/qwen4_exp_step_replay.py
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md
 ---
 
 ## What it does
 
 A single-slot decode step is a long sequence of small kernels. Capturing the whole step into one graph makes replay a single submission, but capture and native lowering are expensive, and the kernel sequence changes when the model switches attention mode. Paying that cost on a request that is about to finish loses time; refusing it on a long request leaves a measured replay win on the table.
 
-This technique makes whole-step graph capture an admission decision rather than an unconditional default. A new capture is allowed only when the request has enough remaining decode transitions in the current attention mode to repay the capture cost. Once an executable exists for that mode, a short request can reuse it without paying capture again. Requests that do not qualify run on the segmented graph path or HIP, so the optimization degrades to the previous behavior instead of becoming a startup tax.
+Record when `expected replays × saving per replay > capture cost`. Count reuses across
+requests if the recording survives them. Once it exists, even a short request can use it.
 
 ## How it works
+
+**Single-slot policy in the original measurements:**
 
 - **Budget by remaining transitions in the current mode.** For Qwen4, the remaining count is the admitted request end minus the current position, capped by the dense-attention boundary when the request is still dense: `(end if sparse else min(end, dense_limit)) - position`. The requested end is used, not the page-rounded pool capacity. Qwen4 requires 96 eligible transitions for a new capture; Muse Glimmer requires 32 remaining transitions in its current attention mode (its short/long split config changes at 2048 tokens).
 - **Capture mode must be uniform and ready.** Capture is considered only when the cursor matches the step position and every index state agrees on dense or sparse attention. A new request first publishes its slot bindings through a normal step, and a pooling backlog from import or the dense-to-sparse transition also requires normal steps, so those steps stay segmented.
@@ -69,11 +88,30 @@ This technique makes whole-step graph capture an admission decision rather than 
 - **Fallbacks stay explicit.** Qwen4 keeps segmented request-owned graphs when the budget is unmet or no ordered single-slot workspace is available. Muse Glimmer keeps HIP for `strict` and for an explicit `HIPENGINE_SUBMISSION_TRANSPORT=hipgraph`. Only automatic selection may fall back on native inspection failure, and a failed native launch is never retried against possibly modified KV.
 - **Capture cost is charged once per graph lifetime.** Qwen4's cold capture costs about 74 decode steps; Muse Glimmer's prototype native capture cost 110.44 ms versus 77.03 ms for HIP, with warm decode saving 1.96 ms per step. The budget is an upper bound on remaining work: early EOS or cancellation can still make a long request pay more for capture than it saves.
 
+**Make more steps share a recording.** [Later Qwen4 serving code](https://github.com/shisa-ai/hipEngine/commit/3d8d5e0c09) divides each
+row's index blocks among at most 256 workgroups. They stop at the live context length,
+so a longer context needs neither another recording nor a full-window scan for short
+requests. Recording cost an extra 32 ms and saved 1.8 ms per reuse. The server recorded
+common widths up to eight rows at startup and waited for 16 uses of other shapes.
+
+**Time the fallback too.** [Qwen4](https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-qwen4-layer-graphs-off-S2QORrxAQ8mk.md) stopped recording individual layers where it could
+record whole passes. At eight rows the first pass fell from 85 to 26 ms and later
+passes from 27 to 26 ms.
+
+**Budget each verification width separately.** [Flash-Next on gfx1151](https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-flash-next-check-graphs-EGhnS5DVFkZR.md) often checked
+a different number of drafts each pass. Capturing every layer at a new width took
+240–400 ms to launch a check versus 17 ms at a known width. Disabling layer graphs
+only for checks raised MTP throughput from 49.0 to 68.4 tok/s on four concurrent
+code requests with 96 output tokens each. Plain steps kept their layer graphs in
+this test. A [later comparison](https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-flash-next-recordings-tpSwg9zpNg9Q.md) replaced those with whole-step recordings but left
+checks unrecorded: at 16 rows, replay took 104.5 ms versus 101.8 ms for individual launches.
+
 ## Why it fits the hardware and the model
 
 On the gfx1151 APU, decode at one slot is sensitive to submission overhead, and the whole-step graph turns the step into one retained PM4 vendor-AQL packet on top of the existing HIP graph capture frontend. Qwen4-35B-A3B has a 40-layer hybrid GDN/QSA MoE decoder with a 16-head ordered workspace, so its single-slot path can capture the whole step without switching to the W7900 split-attention kernel. Its attention mode changes once from dense to sparse, which is why the budget and the retained graph are keyed per mode. Muse Glimmer 1.5 has 52 shared-attention layers over contiguous BF16 KV and a short/long attention split; once its attention is scratch-free, a 32-transition budget leaves room above the measured capture-versus-replay crossover.
 
-The segmented and HIP paths remain the correctness and portability backstop. Qwen4's segmented path is request-owned and uses per-layer captured segments; Muse Glimmer's HIP graph path uses the same kernels and is the reference for the native replay path. The policy only changes when a whole-step graph is admitted, not the arithmetic.
+The original Qwen4 comparison used per-layer graphs as its control. Muse Glimmer
+used a HIP graph with the same kernels as the native replay path.
 
 ## Results
 
@@ -111,7 +149,7 @@ All 12 warm pairs improved and all 20 timing pairs matched greedy IDs. The initi
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/qwen4_exp_step_replay.py>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/benchmarks/EXPERIMENTS.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/commit/3d8d5e0c09>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-qwen4-layer-graphs-off-S2QORrxAQ8mk.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-flash-next-check-graphs-EGhnS5DVFkZR.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-flash-next-recordings-tpSwg9zpNg9Q.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/8a564e5e6dbd18ed1e1fb29ef4258744da092603/hipengine/runtime/qwen4_exp_step_replay.py>), [Citation 7](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/EXPERIMENTS.md>)
 
 ## Related techniques
 

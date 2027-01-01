@@ -715,6 +715,11 @@ sources:
     metadata_url: https://newsletter.semianalysis.com/p/dissecting-nvidia-blackwell-tensor
   - url: https://nvidia.github.io/TensorRT-LLM/blogs
     title_status: unavailable
+  - url: https://nvlabs.github.io/SoloSpec/
+    title: NVIDIA Research
+    kind: web_page
+    title_status: verified
+    metadata_url: https://nvlabs.github.io/SoloSpec/
   - url: https://openkernelchallenge.dev/llms.txt
     title_status: unavailable
   - url: https://openkernelchallenge.dev/rules

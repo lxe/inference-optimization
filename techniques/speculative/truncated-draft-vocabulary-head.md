@@ -12,6 +12,8 @@ summary: Compute draft logits over only ~40-65K token ids instead of the full 24
   outside the list is a guaranteed rejection, which cost HyperQwen about 45% of Russian throughput
   with an English/Danish/code list.
 hardware:
+  - Radeon 8060S (gfx1151)
+  - Radeon Pro W7900 (gfx1100)
   - RTX 5090 (sm_120a)
   - RTX 3090 (sm_86)
   - 2x RTX 3090 (sm_86)
@@ -25,6 +27,10 @@ model_features:
   - small block drafter (DFlash2) whose head dominates its cost
   - BPE ids roughly frequency-ordered
 models:
+  - Qwen4-35B-A3B UD-Q4_K_XL (hipEngine)
+  - Muse-Glimmer-1.5-30B UD-Q4_K_XL
+  - NemoChonk Flash 422B ternary with MTP sidecar
+  - NemoChonk Nano 95B-A7B
   - Qwen3.5-9B
   - Qwen3.8-27B
   - Qwen4-35B-A3B
@@ -90,12 +96,33 @@ projects:
     status: default
     date: 2026-12-17
     result: "Apple M5 Ultra (Metal 4.1), 262,144-vocab Tekken v15 Mistral-5-Flash-422B --turbo: 65,536-row QH4 shortlist beat 32,768-row shortlist (2.29-2.35 vs 2.19 tok/step, 84.4 vs 83.4 tok/s) despite reading +520 MB more per 5-step draft, because technical prose hits 262K BPE ranks 32K-65K ~4% of the time; always quantize shortlist head to QH4 even in Q8_0 mode (raw BF16 shortlist bug collapsed Q8 MTP to 1.00 tok/step)"
+  - project: hipengine
+    status: default
+    date: 2026-12-29
+    result: >-
+      Radeon 8060S, NemoChonk Flash: scoring the first 65,536 IDs plus one candidate
+      per later band of 32 raised decode from 12.17 to 13.05 tok/s versus a 4,096-ID
+      prefix. Full scoring accepted more drafts but ran at 12.69 tok/s. Same greedy IDs.
+  - project: hipengine
+    status: default
+    date: 2026-12-29
+    result: >-
+      Radeon 8060S DFlash2: scoring 98,304 of 248,320 tokens, with a switch to the full head
+      after rare tokens, raised Qwen4-35B from 89.4 to 92.5 tok/s and Qwen3.8-27B from 31.4
+      to 31.9.
+  - project: hipengine
+    status: rejected
+    date: 2026-12-30
+    result: >-
+      W7900 Glimmer 1.5: seven reduced draft vocabularies all added verification rounds and
+      were slower. The best took 44.232 s against 43.849 s with the full head.
 lineage:
   origin: FR-Spec (frequency-ranked draft vocabulary, arXiv 2502.14856) for the idea; syv-ai/HyperQwen
     (maintainer mhenrichsen) for the 40,960-id calibrated MTP draft head on Qwen3.x, which q4x and
     qfnx reused. Strata's qwen4-opt fork also used a ~40.5K draft head for native MTP. pocket-engine
     applied a plain id prefix 'FR-Spec style' on its own.
   credit:
+    - shisa-ai/hipEngine contributors (banded draft head)
     - FR-Spec authors
     - syv-ai / mhenrichsen (HyperQwen)
     - "@oluwaphilemon1 (tweet that surfaced HyperQwen)"
@@ -103,12 +130,22 @@ lineage:
     - pocket-engine, q4x and qfnx agents
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-qwen4-draft-vocabulary-eZzmWGQwTKe5.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/qwen4_dflash2.py
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-dflash2-blocks-together-0ppSNSPMR7fx.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-29-nemochonk-draft-prefix-Vq6FMCp4FPbd.md
+    - https://github.com/shisa-ai/hipEngine/commit/2dd4dbf49
     - https://arxiv.org/abs/2502.14856
     - https://github.com/syv-ai/HyperQwen
     - https://github.com/syv-ai/HyperQwen/blob/main/docs/optimizations.md
     - https://github.com/syv-ai/HyperQwen/issues/196
     - https://github.com/syv-ai/HyperQwen/issues/411
     - https://x.com/oluwaphilemon1/status/2109830882404057588
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-dflash2-common-vocabulary-m4TqZ8wKcR2y.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-dflash2-27b-common-vocabulary-Tz6kWq9RbX3f.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-draft-prefix-6CqpHbD6q9Wu.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-pages-prior-ZYk1dXJyCfWi.md
+    - https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/docs/campaigns/GFX1100-GLIMMER-CITRI.md
 ---
 
 ## What it does
@@ -158,6 +195,24 @@ and pays little when the head is a small share of the drafter's cost.
 
 ## Results
 
+**Keep some coverage of rare IDs.** The [NemoChonk draft head](https://github.com/shisa-ai/hipEngine/commit/2dd4dbf49)
+scores a contiguous vocabulary prefix plus the ID the target scored highest on the
+previous token in each later band of 32. Unlike strict truncation, this can propose a
+token outside the prefix. On Flash, increasing the
+prefix from 4,096 to 65,536 covered 98.8% instead of 89.6% of correct drafts in a replay
+of 893 drafts. The live test rotated arms on six prompts, 128 outputs each, depth three,
+with the balanced power profile. Greedy tokens matched in all runs.
+
+| Flash draft vocabulary | Accepted per cycle | Decode (tok/s) |
+|---|---:|---:|
+| 4,096 + band candidates | 1.41 | 12.17 |
+| 65,536 + band candidates | 1.66 | 13.05 |
+| 131,072 + band candidates | 1.71 | 13.02 |
+| Full | 1.72 | 12.69 |
+
+On Nano the corresponding 4,096, 65,536 and full rates were 32.84, 34.90 and 32.05
+tok/s. Tune for time per committed token, not just acceptance.
+
 **pocket-engine** (Qwen3.5-9B, RTX 5090, 2026-10-13). After CUDA graphs, MTP steps still ran slower than plain
 decode, 13.5 ms against 11.2 ms, because the draft's full-vocabulary output layer read about 2 GB per step. The
 agent restricted drafts to the first 32K and then 65,536 ids. The MTP commit (`[revision omitted]`) that shipped this, along
@@ -196,6 +251,33 @@ Keep the full target projection unchanged. The acceptance test needs the probabi
 the repacked draft head. In q4x the Q8 fallback allows a matched comparison. Timing also changed with
 graph chaining and index reuse, so measure draft time and acceptance separately.
 
+### Switch to the full head for rare tokens
+
+In the Radeon 8060S prefix tests, hipEngine's DFlash2 drafter scored the first 98,304 of
+248,320 tokens and switched to the full head when two of the last 32 fell outside the prefix.
+The [batched Qwen4 path](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/qwen4_dflash2.py)
+can shortlist candidates with the target's sign sketch. [Combine both filters](https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-qwen4-draft-vocabulary-eZzmWGQwTKe5.md) by
+scanning just the prefix of the sketch. A single request outside the cutoff restores
+the full scan for the entire batch. At eight requests the Qwen4 MTP pass fell from
+2.03 to 1.76 ms, but four-request document throughput fell from 95.2 to 93.4 tok/s
+in a single server run.
+
+| Target | Draft time (ms) | Decode (tok/s) |
+|---|---:|---:|
+| [Qwen4-35B, eight prompts × 128](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-dflash2-common-vocabulary-m4TqZ8wKcR2y.md) | 7.1 → 6.0 | 89.4 → 92.5 |
+| [Qwen3.8-27B, four prompts × 96](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-dflash2-27b-common-vocabulary-Tz6kWq9RbX3f.md) | 18.6 → 16.2 | 31.4 → 31.9 |
+
+The number of checks did not change on any prompt. Without the switch, Japanese on Qwen4 fell
+from 82.8 to 62.4 tok/s. A 65,536-token prefix averaged 91.1 because history and story prompts
+needed more checks.
+
+**The same idea failed on Glimmer 1.5.** On a W7900, the [98,304-row prefix](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-draft-prefix-6CqpHbD6q9Wu.md)
+cut time per round from 30.901 to 30.700 ms but added 39 rounds. Total time for 42 requests
+rose from 43.836 to 44.797 s. The prefix leaves out Glimmer's message markers, which start at
+ID 200,000. [Six further variants](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/docs/campaigns/GFX1100-GLIMMER-CITRI.md#draft-vocabulary-with-control-tokens) kept those markers, and some also kept recent rare tokens or
+used a larger prefix. All were slower. [The best](https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-pages-prior-ZYk1dXJyCfWi.md)
+took 44.232 s against 43.849 s and added 18 rounds. Output was unchanged in all seven tests.
+
 ## Tradeoffs and pitfalls
 
 - **The list is language- and domain-specific, and misses are expensive.** HyperQwen's list (English, Danish,
@@ -228,6 +310,7 @@ graph chaining and index reuse, so measure draft time and acceptance separately.
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/7e6c42a9fd9bdd06bb83cb50adef441d53033137/benchmarks/experiments/2027-01-01-qwen4-draft-vocabulary-eZzmWGQwTKe5.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/qwen4_dflash2.py>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-30-qwen4-dflash2-blocks-together-0ppSNSPMR7fx.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-29-nemochonk-draft-prefix-Vq6FMCp4FPbd.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine/commit/2dd4dbf49>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-dflash2-common-vocabulary-m4TqZ8wKcR2y.md>), [Citation 7](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-29-dflash2-27b-common-vocabulary-Tz6kWq9RbX3f.md>), [Citation 8](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-draft-prefix-6CqpHbD6q9Wu.md>), [Citation 9](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/benchmarks/experiments/2026-12-30-glimmer-pages-prior-ZYk1dXJyCfWi.md>), [Citation 10](<https://github.com/shisa-ai/hipEngine/blob/c64280589a02d7fbc02dfd9216a64dc42e8f5ad8/docs/campaigns/GFX1100-GLIMMER-CITRI.md>)
 - [FR-Spec: Accelerating Large-Vocabulary Language Models via Frequency-Ranked Speculative Sampling](<https://arxiv.org/abs/2502.14856>)
 - [syv-ai/HyperQwen](<https://github.com/syv-ai/hyperqwen>) — [Citation 1](<https://github.com/syv-ai/HyperQwen>), [Citation 2](<https://github.com/syv-ai/HyperQwen/blob/main/docs/optimizations.md>)
 - [Draft vocabulary: the shipped 40,960-id list covers ~23% of the model's real output tokens (5-8% on Chinese prose) — MTP acceptance collapses to 1.06 tok/step](<https://github.com/syv-ai/HyperQwen/issues/196>)

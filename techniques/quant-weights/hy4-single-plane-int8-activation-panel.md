@@ -25,6 +25,7 @@ model_features:
   - production quality budget allows small ΔNLL (mean +0.005, category +0.02) with retrieval/consistency checks
 bottleneck: memory bandwidth
 related:
+  - q8-panel-fp16-wmma-prefill
   - q8-0-planar-dp4a-gemv
   - coarse-block-int8-activation-quant
   - tiled-gguf-mma-layout
@@ -58,6 +59,12 @@ projects:
       panel 15.210 -> 15.343 tok/s (reverse 15.347 versus 15.237); paired-projection activation
       staging 15.318 -> 15.483 tok/s, 168 GPU launches cut (84 pairs), 296 Q8 calls instead of 380;
       short 512-token run does not establish a long-context win
+  - project: hipengine
+    status: default
+    date: 2026-12-26
+    result: >-
+      Hy4.1 kept the 16-column Q8_0 panels for integer decode and switched dense
+      prefill to FP16 WMMA. The prefill kernel can also read raw Q8_0 blocks.
 lineage:
   origin: >-
     Original to hipEngine's gfx1151 Hy4 fast/production plan. The single-plane int8 activation
@@ -69,13 +76,18 @@ lineage:
   confidence: high
   source_urls:
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1151/hy4_expert_i8.hip
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/KERNELS.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kernels/hip_gfx1151/hy4_expert_i8.hip
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/KERNELS.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-hy41-dense-occupancy-I4hsU4uxukIt.md
+    - https://github.com/shisa-ai/hipEngine/commit/76cd51c138
 ---
 
 ## What it does
 
-This is a set of three linked changes for Hy4's Q8_0 dense and per-head projections on gfx1151:
+**Scope.** The measurements below describe Hy4 Flash. Hy4.1 retains the 16-column
+layout for decode but uses [FP16 WMMA for dense panel prefill](<./q8-panel-fp16-wmma-prefill.md>).
+
+Hy4 Flash uses the following layout for dense and per-head projections on gfx1151:
 
 1. Replace strict three-plane residual activation quantization in Q8_0 WMMA prefill with one int8
    activation plane per 32 inputs plus an FP32 scale.
@@ -194,10 +206,11 @@ same arithmetic as fast; strict retains the three-plane path.
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/kernels/hip_gfx1151/hy4_expert_i8.hip>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/docs/KERNELS.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/hipengine/kernels/hip_gfx1151/hy4_expert_i8.hip>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/KERNELS.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-hy41-dense-occupancy-I4hsU4uxukIt.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine/commit/76cd51c138>)
 
 ## Related techniques
 
+- [Q8_0 panels for FP16 WMMA prefill and short prompt tails](<./q8-panel-fp16-wmma-prefill.md>)
 - [Planar repacked Q8_0 decode GEMV with int8 activations and dp4a](<../gemm-gemv/q8-0-planar-dp4a-gemv.md>)
 - [Int8 decode activations with one scale per 256 values](<../numerics/coarse-block-int8-activation-quant.md>)
 - [Tiled GGUF k-quant layouts reordered at load for mma consumption](<./tiled-gguf-mma-layout.md>)

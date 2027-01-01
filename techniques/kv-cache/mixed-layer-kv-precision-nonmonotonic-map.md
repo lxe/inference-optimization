@@ -22,6 +22,7 @@ model_features:
   - Qwen3.6-35B-A3B GGUF Q4_K_M
   - hybrid GDN + full-attention models
 models:
+  - Qwen3.8-27B Q4_K_M (gfx1151)
   - Qwen3.6-27B Q4_K_M (gfx1151)
   - Qwen3.6-35B-A3B UD-Q4_K_M (gfx1151)
 bottleneck: VRAM capacity
@@ -42,6 +43,13 @@ projects:
     status: rejected
     date: 2026-09-01
     result: "gfx1151 Qwen3.6-35B-A3B GGUF Q4_K_M: prefix 9 first passed 128K/128 (0.000259, 96.90% top-1) but tracked 25.112 GiB; with layer-local oracle correction prefix 8 (8 BF16 + 2 INT8) passed 128K/16 (0.005294, 94.12%) and 128K/128 (0.014484, 96.12%) but peaked 25.239 GiB; key-only INT8/BF16-V failed 4K/1 at 0.87312/0% top-1; block16 hybrid no better and higher peak; SH-K1 8/2 map at 65,792 passed 11/11 prompts (3.344e-5/7.875e-4 mean/max KL, 100% top-1) but changed decode -0.436%/-0.670% and raised tracked peak 0.0640/0.1274 GiB on 32K/64K, rejected as default"
+  - project: hipengine
+    status: opt-in
+    date: 2026-12-29
+    result: >-
+      gfx1151 Qwen3.8, 52 texts and 10,427 tokens vs BF16: uniform INT8 ΔNLL
+      +0.0007 +/- 0.0011, last four attention layers INT8 -0.0006 +/- 0.0010.
+      Both reached 16/16 retrieval. Quality only, not a speed comparison.
 lineage:
   origin: Original to shisa-ai/hipEngine's mixed-KV experiments; the layer sensitivity map and
     layer-local oracle correction are measured per-model diagnostics, not a promoted default.
@@ -50,8 +58,10 @@ lineage:
   confidence: high
   source_urls:
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/KVCACHE.md
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/GGUF.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/KVCACHE.md
+    - https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/GGUF.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-28-gfx1151-int8-kv-quality-bt5vOyZQEgfX.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-int8-kv-24gb-nT4pLPPTTkho.md
 ---
 
 ## What it does
@@ -92,6 +102,12 @@ diagnostic frontier and a runtime-composition gate, not a default.
 
 ## Results
 
+The December 29 Qwen3.8 test used INT8 in the final four of 16 attention layers with
+a 32-wide Hadamard transform and FP16 scales. Uniform INT8 used FP32 scales. Neither
+kept a BF16 mirror. Both passed the larger quality gate after an earlier rejection
+based on top-1 agreement at nine positions per prompt. The comparison changes more
+than layer placement and does not resolve the Qwen3.6 speed and memory results below.
+
 | Case | Quality | Runtime / capacity |
 |---|---|---|
 | Qwen3.6-27B 16-layer pure INT8 | 4K/16 0.002503/0.28625 mean/max KL, min top-1 94.12%; failed 512/8 at 77.78% | rejected |
@@ -118,7 +134,7 @@ frontier rather than independent promotion proof.
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/KVCACHE.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/docs/reference/GGUF.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/KVCACHE.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/b8b8e39a32456e776a19e183bea630ae1510e231/docs/reference/GGUF.md>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-28-gfx1151-int8-kv-quality-bt5vOyZQEgfX.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-27-qwen4-int8-kv-24gb-nT4pLPPTTkho.md>)
 
 ## Related techniques
 

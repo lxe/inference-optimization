@@ -10,6 +10,7 @@ summary: Plan and run adaptive expert-cache swaps off the critical path (plan wh
   window, or move swaps to a helper thread) instead of planning and copying between tokens; the
   effect is hardware-specific, so measure each switch per box.
 hardware:
+  - Radeon Pro W7900 (gfx1100)
   - RTX 3090 (sm_86)
   - i7-12700K AVX-VNNI
   - 128 GB DDR4-3200
@@ -22,10 +23,12 @@ model_features:
   - MoE with adaptive VRAM expert cache
   - MTP drafting window
 models:
+  - NemoChonk Nano 95B-A7B
   - Qwen3.8-Flash-Next
   - DeepSeek-V4.1-Flash-1017
 bottleneck: latency/launch
 related:
+  - shared-expert-slot-pool-across-spilled-banks
   - adaptive-gpu-expert-cache
   - miss-burst-adaptive-swap-budget
   - multi-gpu-tiered-expert-placement
@@ -50,6 +53,13 @@ projects:
     date: 2026-10-23
     result: Moving the adapt step before the logits sync raised the CPU share of picks 22.9 -> 26.2% at
       the same swap count; cause not found
+  - project: hipengine
+    status: default
+    date: 2026-12-26
+    result: >-
+      NemoChonk gfx1100, 18 prompts, one mode per process. Routed-branch side stream:
+      97 outputs MTP 9.234 -> 8.341 ms/token (17/18 faster); 65 outputs MTP 8.974 ->
+      7.985, AR 11.992 -> 10.343 ms/token. Identical outputs.
 lineage:
   origin: Basalt (jesdga95) the tested revision, 'the lone slot ranks the next adaptive round's swaps
     while it waits on the drafts', for the qfnx planning overlap; Strata (Niko1221 / @coldniko and
@@ -65,6 +75,7 @@ lineage:
     - https://github.com/Niko1221/Strata
     - https://github.com/jesdga95/basalt
     - https://raw.githubusercontent.com/jesdga95/basalt/main/README.md
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-nemochonk-routed-branch-stream-kGfGEgJDzlNd.md
 ---
 
 ## What it does
@@ -76,6 +87,12 @@ it adds latency to every token. The technique is a family of timing choices that
 into time that is already being spent on something else.
 
 ## How it works
+
+**Overlap the dependent branch, not just copies.** On W7900, hipEngine ran routing,
+[pool lookup](<../offload-memory/shared-expert-slot-pool-across-spilled-banks.md>), copies and
+expert products together on a side stream for up to eight rows. The mixer and shared
+feed-forward path run alongside it. Join at the block's final write. This replaced a
+separate copy stream; the comparison does not isolate transfer time.
 
 **Plan during the step (qfnx, from Basalt).** The host runs swap planning (usage decay, victim and candidate
 selection) while the GPU executes the current step, or while it runs the MTP draft chain. Copies start on the side
@@ -139,9 +156,11 @@ latency-bound, so the host has idle time to plan.
 
 - [Niko1221/Strata](<https://github.com/Niko1221/Strata>)
 - [jesdga95/basalt](<https://github.com/jesdga95/basalt>) — [Citation 1](<https://github.com/jesdga95/basalt>), [Citation 2](<https://raw.githubusercontent.com/jesdga95/basalt/main/README.md>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-26-nemochonk-routed-branch-stream-kGfGEgJDzlNd.md>)
 
 ## Related techniques
 
+- [Shared expert slot pool across spilled MoE banks](<../offload-memory/shared-expert-slot-pool-across-spilled-banks.md>)
 - [Adaptive GPU expert cache over a RAM copy of all experts](<./adaptive-gpu-expert-cache.md>)
 - [Miss-burst adaptive expert swap budget](<./miss-burst-adaptive-swap-budget.md>)
 - [Asymmetric multi-GPU tiered expert placement](<./multi-gpu-tiered-expert-placement.md>)

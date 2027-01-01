@@ -44,12 +44,12 @@ lineage:
     - shisa-ai/hipEngine contributors
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/muse_glimmer_dflash.py
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/muse_glimmer_dflash.py
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/generation/muse_glimmer_dflash.py
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/generation/muse_glimmer_gguf.py
-    - https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/muse_glimmer_context.py
-    - https://github.com/shisa-ai/hipEngine/blob/main/tests/test_unit_muse_draft_window.py
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/runtime/muse_glimmer_dflash.py
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/muse_glimmer_gguf.py
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/runtime/muse_glimmer_context.py
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/tests/test_unit_muse_draft_window.py
 ---
 
 ## What it does
@@ -91,10 +91,11 @@ snapshots store the physical suffix together with its absolute start.
   and the snapshot metadata records the absolute start (`drafter_kv_start`). `load_kv` accepts older
   dense arrays with `start = 0`, skips rows beyond the bounded capacity, sets
   `kv_start = start + skip`, and rejects a snapshot that does not cover the live sliding window.
-- **Unreturned tails.** A verify block can accept rows past EOS or `max_tokens`. Before exposing
-  state to prefix reuse or snapshots, the provider truncates both the target session and the drafter
-  to `min(drafter.context_length, session.history.size, prompt_tokens + generated_tokens)`, so accepted but
-  unreturned block tails are not cached.
+- **Bound reuse by the verifier's arithmetic.** Glimmer [truncates both caches](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/muse_glimmer_dflash.py)
+  to `min(drafter.context_length, session.history.size, limit)`. Exact verification sets `limit`
+  to the prompt plus returned tokens. INT8 verification sets it to the prompt alone: an ordinary
+  request cannot inherit that continuation. Reset the drafter if compaction evicted the window
+  needed to resume there.
 
 ## Why it fits the hardware and the model
 
@@ -139,8 +140,8 @@ passed (13 passed, one `gfx1151` skip); greedy and staged feature paths matched 
   has advanced `kv_start`; restore with the wrong start reads the wrong absolute positions. Older
   dense arrays can be imported with `start = 0`, and a snapshot that does not cover the live window
   must be rejected.
-- **Unreturned verify tails are not cacheable.** Truncate to prompt plus generated tokens before
-  prefix reuse or snapshots; accepted rows past EOS or `max_tokens` are in KV but were never returned.
+- **Test early termination.** A check can accept rows past EOS or `max_tokens`. Verify that a
+  resumed request sees none of those rows.
 - **Target KV is unchanged.** The target still uses contiguous BF16 KV; this bounds the drafter's
   cache only. The `gfx1151` path was not timed for this work.
 
@@ -148,7 +149,7 @@ passed (13 passed, one `gfx1151` skip); greedy and staged feature paths matched 
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/muse_glimmer_dflash.py>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/generation/muse_glimmer_dflash.py>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/generation/muse_glimmer_gguf.py>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/main/hipengine/runtime/muse_glimmer_context.py>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/main/tests/test_unit_muse_draft_window.py>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/muse_glimmer_dflash.py>), [Citation 2](<https://github.com/shisa-ai/hipEngine>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/runtime/muse_glimmer_dflash.py>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/generation/muse_glimmer_gguf.py>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/runtime/muse_glimmer_context.py>), [Citation 6](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/tests/test_unit_muse_draft_window.py>)
 
 ## Related techniques
 

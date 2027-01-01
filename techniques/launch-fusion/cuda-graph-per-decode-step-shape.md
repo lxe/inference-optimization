@@ -10,6 +10,7 @@ summary: Capture every kernel of a decode step into one CUDA or HIP graph keyed 
   buffers the host overwrites before replay, replay the graph each step, cap the number of cached
   graphs, and fall back to eager execution when a shape has no graph or capture fails.
 hardware:
+  - Radeon 8060S (gfx1151)
   - RTX 5090 (sm_120a)
   - H100 (sm_90a)
   - H200 (sm_90a)
@@ -26,6 +27,7 @@ hardware_features:
   - device-resident step parameter blocks
 model_features: []
 models:
+  - Qwen4-35B-A3B UD-Q4_K_XL
   - Qwen3.5 0.8B-9B
   - Qwen3.8-27B
   - DeepSeek-V4.1-Flash-1017
@@ -75,11 +77,18 @@ projects:
     date: 2026-11-14
     result: unmeasured; SGLang reports prefill 1.70x over eager with breakable graphs and 1.93x with
       full capture (gpt-oss-120b, GB300)
+  - project: hipengine
+    status: default
+    date: 2026-12-31
+    result: >-
+      Qwen4 on gfx1151, one 4,300-token context among eight requests: moving row selection
+      into the recorded pass cut the step from 42.7 to 38.5 ms. Replay matched eager results.
 lineage:
   origin: CUDA Graphs (NVIDIA) and the standard serving practice of capturing decode graphs per padded
     batch size (vLLM, SGLang); the per-shape keying, context buckets, capture-on-second-occurrence
     and eager fallback rules are the project's projects' own
   credit:
+    - shisa-ai/hipEngine contributors (mixed contexts and graph eviction)
     - NVIDIA (CUDA Graphs)
     - project contributors (switchyard-cuda / pocket-engine sessions)
     - project contributors/Codex (Volta)
@@ -87,6 +96,9 @@ lineage:
     - SGLang team (breakable CUDA graph)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-31-qwen4-recordings-any-context-HHH69NGEwOlp.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-31-qwen4-rarest-recording-gMmz1X5wZkAq.md
+    - https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/runtime/qwen4_exp_step_replay.py
     - https://developer.nvidia.com/blog/constant-time-launch-for-straight-line-cuda-graphs-and-other-performance-enhancements
     - https://developer.nvidia.com/blog/cuda-graphs
     - https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html
@@ -183,6 +195,15 @@ fixed, ~1.57 s mixed). A graph-16 trial was rejected by a 1 GiB admission rule a
 
 ## Tradeoffs and pitfalls
 
+- **Keep the context mix out of the graph key.** One long request used to disable replay
+  for a whole [Qwen4 batch](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-31-qwen4-recordings-any-context-HHH69NGEwOlp.md).
+  Pass each row's slot and position in device tables. Run the same selection kernel for
+  short rows, selecting every position when all fit. Bucket the number of blocks to score.
+- **Count misses as well as hits.** Draft widths filled [all 32 graph slots](https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-31-qwen4-rarest-recording-gMmz1X5wZkAq.md),
+  leaving a frequent plain step uncaptured. hipEngine replaces the least used graph when
+  a missing shape occurs more than twice as often. It halves counts after 2,048 passes. Test a traffic
+  change on one warm server; restarting between workloads would hide the problem.
+
 - **Memory per graph node can explode with TMA.** In pocket-engine, a kernel using TMA bulk copies cost about 14 MB
   of device memory per graph node; across the 9B model's decode graphs that was 3.4 GB, so the GDN state staging uses
   `cp.async` instead (comment in `src/kernels/qwen35.cu:1740`).
@@ -201,6 +222,7 @@ fixed, ~1.57 s mixed). A graph-16 trial was rejected by a 1 GiB admission rule a
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-31-qwen4-recordings-any-context-HHH69NGEwOlp.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/benchmarks/experiments/2026-12-31-qwen4-rarest-recording-gMmz1X5wZkAq.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/a56464c748203afee20c6ee888fe02a77b9c7b75/hipengine/runtime/qwen4_exp_step_replay.py>)
 - [Constant Time Launch for Straight-Line CUDA Graphs and Other Performance Enhancements | NVIDIA Technical Blog](<https://developer.nvidia.com/blog/constant-time-launch-for-straight-line-cuda-graphs-and-other-performance-enhancements>)
 - [Getting Started with CUDA Graphs | NVIDIA Technical Blog](<https://developer.nvidia.com/blog/cuda-graphs>)
 - [4.2. CUDA Graphs — CUDA Programming Guide](<https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html>)

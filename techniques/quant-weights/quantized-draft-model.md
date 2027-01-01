@@ -10,6 +10,7 @@ summary: Quantize the speculative drafter (MTP module, DFlash2 block-drafter lay
   lm_head, so a draft step costs a fraction of its bf16 cost; on RTX 3090 an int4 drafter only beat
   int8 once it ran on int8 tensor cores.
 hardware:
+  - Radeon 8060S (gfx1151)
   - RTX 3090 (sm_86)
   - V100-SXM2-32GB (sm_70)
 hardware_features:
@@ -23,6 +24,8 @@ model_features:
   - DFlash2 candidate selector codebooks
   - DSpark 3-layer draft with its own MoE
 models:
+  - NemoChonk Flash 422B with MTP sidecar
+  - Qwen3.8-27B Q4_K_M + DFlash2
   - Qwen3.8-27B (W4A16 AutoRound)
   - Qwen4-35B-A3B
   - DeepSeek-V4.1-Flash-1017
@@ -63,6 +66,20 @@ projects:
       cut spec step 10.58 -> 9.71 ms, 4-case greedy avg 240.1 -> 253.7 tok/s (code 324.0 -> 333.5,
       512/512 exact); quantizing fc/kv5 too (NBX_DFLASH_W4=2) regressed code acceptance 3.38 -> 3.27
       and was rejected"
+  - project: hipengine
+    status: default
+    date: 2026-12-23
+    result: >-
+      Qwen3.8 on gfx1151: DFlash2 FFN changed from Q8_0 to Q4_K at load and dropped
+      BF16 copies. 29.62 -> 30.98 tok/s, peak GTT 32.0 -> 29.1 GiB, draft cycles
+      601 -> 598. Greedy target IDs matched across all six runs.
+  - project: hipengine
+    status: rejected
+    date: 2026-12-29
+    result: >-
+      NemoChonk Flash gfx1151, six captured replies (756 positions): replacing
+      Q4 draft-layer matrices with BF16 raised accepted drafts out of three from
+      1.757 to 1.790 but cost 10.25 instead of 7.94 ms per step. Kept Q4.
 lineage:
   origin: "HyperQwen (syv-ai, maintainer mhenrichsen) quantized Qwen3.8-27B's MTP drafter and the
     DFlash2 drafter for one RTX 3090; DFlash2 itself is Inco's (Aug 2026), with native vLLM support
@@ -78,6 +95,7 @@ lineage:
     - the project team + Antigravity agent (q4x)
   confidence: high
   source_urls:
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-29-nemochonk-draft-bf16-LD7MqOtWMtmg.md
     - https://github.com/Niko1221/Strata
     - https://github.com/alesha-pro/Strata
     - https://github.com/syv-ai/HyperQwen
@@ -85,6 +103,7 @@ lineage:
     - https://huggingface.co/syvai/Qwen3.8-27B-DFlash2-W4A16
     - https://inco.ai/blog/dflash2/
     - https://x.com/superalesha/status/2129549226761671163
+    - https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-23-dflash2-q4-ffn-HlVNYojzH79d.md
 ---
 
 ## What it does
@@ -153,6 +172,16 @@ about 0.2 GB for captured step graphs, and the draft experts are where it could 
 
 ## Results
 
+For Qwen3.8, hipEngine quantized the drafter's gate, up and down projections at load,
+replacing Q8_0 with Q4_K and retaining no BF16 copy of those weights. The comparison
+interleaved separate processes over 18 prompts with 128 outputs each. The memory figure
+is peak GPU-addressable system memory, not the size of the draft file.
+
+For NemoChonk Flash, extra draft precision improved first-proposal accuracy from 79.0%
+to 79.4%, but cost more per step. This replay measured draft quality on fixed positions,
+not end-to-end throughput. Tune the [draft vocabulary](<../speculative/truncated-draft-vocabulary-head.md>)
+separately from the precision of the matrices that feed it.
+
 | Project | Change | Before | After | Conditions |
 |---|---|---|---|---|
 | HyperQwen | int8 MTP drafter + 40k draft head | ~3 ms per draft, MTP-2 66/79 tok/s | ~0.5-1 ms per draft, MTP-4 int8 78/99 tok/s | Qwen3.8-27B W4A16, one RTX 3090 at 250 W |
@@ -188,6 +217,7 @@ HyperQwen's int4 DFlash2 drafter costs about 5% acceptance at default sampling a
 
 ## References
 
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-29-nemochonk-draft-bf16-LD7MqOtWMtmg.md>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/1d9ede1d1688505f7a795867b92bd2e5b7245718/benchmarks/experiments/2026-12-23-dflash2-q4-ffn-HlVNYojzH79d.md>)
 - [Niko1221/Strata](<https://github.com/Niko1221/Strata>)
 - [alesha-pro/Strata](<https://github.com/alesha-pro/Strata>)
 - [syv-ai/HyperQwen](<https://github.com/syv-ai/HyperQwen>)

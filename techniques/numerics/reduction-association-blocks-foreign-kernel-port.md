@@ -1,28 +1,29 @@
 ---
 id: reduction-association-blocks-foreign-kernel-port
-name: Matching a foreign kernel's reduction association can erase its entire speedup
+name: Test reduction order and weight residency separately when porting a GEMV kernel
 category: numerics
 secondary_categories:
   - methodology
   - gemm-gemv
-summary: A faster raw-Q8 GEMV mapping ported from another engine improved three real decode leaves
-  by 34-55%, but its different reduction association changed one BF16 value and all 248,320 model
-  logits after one decode step; re-expressing the exact local accumulator-chain and wave
-  association restored zero BF16 mismatches and reversed every speed result, losing 21-80%. The
-  numerical contract and the mapping's speed were inseparable.
+summary: >-
+  Changing which lanes sum a dot product can change the rounded output. Test the
+  required arithmetic separately from the speedup. Reusing one weight matrix can
+  exaggerate how much a new mapping saves when decode streams weights from VRAM.
 hardware:
   - AMD Radeon RX 7900 XTX (gfx1100, 24 GB)
+  - AMD Radeon Pro W7900 (gfx1100)
 hardware_features:
   - raw Q8_0 GEMV
   - wave32 reduction association
   - FP32 accumulators with BF16 output
 model_features:
-  - Qwen3.6-35B-A3B UD-Q3_K_M
-  - raw dense Q8 projections (8192x2048, 4096x2048, 2048x4096)
+  - single-row dense Q8_0 projections (8192x2048, 4096x2048, 2048x4096)
 models:
   - Qwen3.6-35B-A3B UD-Q3_K_M (gfx1100)
 bottleneck: memory bandwidth
 related:
+  - l2-cold-weight-rotation-benchmarks
+  - gold-text-nll-and-retrieval-model-quality-gate
   - deterministic-fixed-order-reductions
   - batch-invariant-gemm-numerics
   - golden-reference-kernel-parity-gates
@@ -31,90 +32,109 @@ related:
   - match-reference-rounding-points
 projects:
   - project: hipengine
+    status: experimental
+    date: 2027-01-01
+    result: >-
+      Open for retest. On W7900, the block-serial kernel took 6–14% less time than
+      pack8 on three Qwen3.6 shapes with 768 MiB of rotating random weights. No
+      whole-model comparison or model-quality gate yet.
+  - project: hipengine
     status: rejected
     date: 2026-07-22
-    result: "gfx1100 RX 7900 XTX, Qwen3.6-35B-A3B UD-Q3_K_M: raw dense Q8 was 2.83934 ms/token (32.17% of summed decode kernels, 200 launches/token); block-serial mapping improved leaves 8192x2048 24.539 -> 11.530 us (-53.02%), 4096x2048 14.517 -> 6.567 us (-54.76%), 2048x4096 13.143 -> 8.640 us (-34.26%); one BF16 value differed and all 248,320 FP32 logits were bit-different after one decode step at 512/1K/4K (max abs 3.2123/0.9094/3.8803); exact local128 association restored zero BF16 mismatches but reversed speed: 8192x2048 25.157 -> 32.580 us (+29.51%), 4096x2048 14.541 -> 17.544 us (+20.65%), 2048x4096 12.969 -> 23.378 us (+80.26%); rejected and removed"
+    result: >-
+      RX 7900 XTX, one cache-resident matrix per test: the port cut kernel time by
+      34–55% but changed logits. Matching the required summation order instead cost
+      21–80% more time than pack8. Both July implementations were removed.
 lineage:
-  origin: Original negative result from shisa-ai/hipEngine's raw-Q8 decode porting work; the
-    source mapping came from qwen-kernel's q8_0 GEMV shader and was rejected when exact logits
-    were required.
+  origin: >-
+    hipEngine ported the block-serial mapping from qwen-kernel's Q8_0 shader and
+    later repeated the comparison with weights larger than the last-level cache.
   credit:
+    - qwen-kernel contributors (original mapping)
     - shisa-ai/hipEngine contributors
   confidence: high
   source_urls:
     - https://github.com/shisa-ai/hipEngine
-    - https://github.com/shisa-ai/hipEngine/blob/main/docs/ROOFLINE.md
-    - https://github.com/shisa-ai/hipEngine/blob/main/benchmarks/results/2026-07-22-gpu1-q3-q8-blockserial-decode-rejected.json
+    - https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/docs/ROOFLINE.md
+    - https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/results/2026-07-22-gpu1-q3-q8-blockserial-decode-rejected.json
+    - https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-q8-decode-from-vram-0Pu9ez0JdqPB.md
+    - https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/docs/EXECUTION-PROFILES.md
 ---
 
 ## What it does
 
-A foreign GEMV mapping can look like a large leaf win and still be unusable under an exact-logit
-contract. hipEngine ported a raw-Q8 block-serial mapping from another engine's shader: it improved
-three real decode leaves by 34-55%, but its reduction association differed from the local owner.
-One BF16 value differed on a representative `8192x2048` row, and the real-model gate found all
-248,320 FP32 logits bit-different after one decode step at 512/1K/4K. Re-expressing the exact
-local128 eight-accumulator chains and wave association eliminated every BF16 mismatch, but reversed
-the speed result: every leaf lost 21-80%. The numerical contract and the mapping's speed were
-inseparable, so the candidate wrappers, registry entries and tests were removed.
+Assigning fewer lanes to each output can change the order of FP32 additions and
+move a sum across a BF16 rounding boundary. Test that arithmetic change separately
+from the effect of reusing weights in cache.
 
 ## How it works
 
-- **Measure the leaf in the real decode mix.** Raw dense Q8 was 2.83934 ms/token, 32.17% of summed
-  decode kernels, across 200 launches/token with production shapes 40 x 8192x2048, 30 x 4096x2048,
-  80 x 2048x{4096,512} and 50 dual 512x2048.
-- **Check exactness at the model gate.** The source-shaped mapping used a local256 block, 16
-  physical lanes per output, 16 output rows and raw Q8_0 bytes. One representative BF16 row
-  differed; one decode step made all 248,320 FP32 logits bit-different (max abs 3.2123/0.9094/
-  3.8803 at 512/1K/4K). Top-1 happened to stay equal, but the task required exact logits.
-- **Re-express the exact association.** Emulating local128's eight accumulator chains and the
-  `16/8/4/2/1` then wave0..3 association restored zero BF16 mismatches on all three leaves and
-  local256/VGPR32/no-LDS/zero-scratch resource shape. The speed reversed: +29.51%, +20.65% and
-  +80.26% on the three leaves.
-- **Close the line.** Both candidate forms, wrappers, registry entries and tests were removed. Do
-  not reopen as a TPR8/16/32 or thread-count sweep; the association is the cost.
-
-## Why it fits the hardware and the model
-
-On gfx1100, decode is bandwidth-bound, so a foreign mapping's better lane/row layout can cut leaf
-time substantially. But BF16 rounding boundaries make the reduction tree observable: changing the
-accumulator-chain count or wave association changes a BF16 output, and one changed hidden row
-propagates to all 248,320 logits. If the engine requires exact logits, the foreign mapping's speed
-and its arithmetic are a package; you cannot keep the speed and restore the association without
-losing the speed. The negative result is as useful as a positive one: check exactness before
-celebrating a leaf speedup.
+1. **Check the implied bandwidth.** Divide packed weight bytes by kernel time.
+   Reading `8192 × 2048 × 34/32` bytes of Q8_0 weights in 11.53 µs implies
+   1,546 GB/s on a card rated at 960 GB/s.
+   The [July benchmark](https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/results/2026-07-22-gpu1-q3-q8-blockserial-decode-rejected.json) reused one matrix. For streaming decode, [rotate weights](<../methodology/l2-cold-weight-rotation-benchmarks.md>)
+   beyond the last-level cache and time both kernels on the same device.
+2. **Isolate the reduction order.** The port used 16 lanes per output and 16 outputs
+   per workgroup. To match the original kernel, each lane emulated eight accumulator
+   chains, reduced at offsets `16/8/4/2/1`, then added the four wave sums in order.
+   This restored bitwise agreement on all three projections but cost more time,
+   even with 256 threads, 32 VGPRs, no shared memory and no scratch.
+3. **Test the required output.** If reordering is allowed, compare with a float64
+   product on the same operands, rounded at the declared store boundary. Check
+   repeatability, then compare matched requests and [model quality](<../methodology/gold-text-nll-and-retrieval-model-quality-gate.md>).
 
 ## Results
 
-| Leaf shape (gfx1100, RX 7900 XTX) | Source-shaped mapping | Exact local128 association |
-|---|---:|---:|
-| 8192x2048 | 24.539 -> 11.530 us (-53.02%) | 25.157 -> 32.580 us (+29.51%) |
-| 4096x2048 | 14.517 -> 6.567 us (-54.76%) | 14.541 -> 17.544 us (+20.65%) |
-| 2048x4096 | 13.143 -> 8.640 us (-34.26%) | 12.969 -> 23.378 us (+80.26%) |
+**July 2026, RX 7900 XTX.** In the Qwen3.6 UD-Q3_K_M decode trace, raw Q8 took
+2.83934 ms/token across 200 launches, 32.17% of summed kernel time. The mix was
+40 `8192×2048`, 30 `4096×2048`, 80 `2048×{4096,512}` and 50 dual `512×2048`
+launches. The separate **cache-resident** tests below timed each variant against
+its own pack8 control (µs).
 
-The source-shaped mapping differed in one BF16 value on a representative `8192x2048` row and all
-248,320 FP32 logits after one decode step; the exact association had zero BF16 mismatches on all
-three leaves but lost every speed result. Both forms were removed.
+| Outputs × inputs | Pack8 → port | Pack8 → port matching original sums |
+|---|---:|---:|
+| 8192 × 2048 | 24.539 → 11.530 (−53.01%) | 25.157 → 32.580 (+29.51%) |
+| 4096 × 2048 | 14.517 → 6.567 (−54.76%) | 14.541 → 17.544 (+20.65%) |
+| 2048 × 4096 | 13.143 → 8.640 (−34.26%) | 12.969 → 23.378 (+80.26%) |
+
+The port changed one BF16 value in a sample `8192 × 2048` output. After one decode
+step at 512, 1K and 4K context, all 248,320 FP32 logits differed from the pack8
+outputs. The maximum absolute differences were 3.2123, 0.9094 and 3.8803, respectively.
+The winning token stayed the same. The July test required identical logits.
+
+**January 2027, W7900, weights streamed from VRAM.** The [retest](https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-q8-decode-from-vram-0Pu9ez0JdqPB.md) cycled through 768 MiB
+of random matrices. Median µs per launch over seven runs:
+
+| Outputs × inputs | Pack8 | One output per wave | Block-serial port |
+|---|---:|---:|---:|
+| 8192 × 2048 | 32.90 | 29.94 | 29.94 |
+| 4096 × 2048 | 18.28 | 17.15 | 17.12 |
+| 2048 × 4096 | 19.43 | 16.92 | 16.72 |
+
+The port took 6–14% less time than pack8 across the three shapes. On the same
+W7900, reusing one matrix for the largest shape gave 18.78 versus 12.08 µs for
+pack8 and the port. Streaming reduced that advantage to 9%.
+All three kernels had relative L2 error of 0.0016–0.0017 against float64, below
+hipEngine's [BF16 limit](https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/docs/EXECUTION-PROFILES.md) of 0.008.
 
 ## Tradeoffs and pitfalls
 
-- **Exact logits are a reduction-association contract.** A faster mapping with a different tree is
-  a different numerical route; do not adopt it under an exact-logit gate.
-- **Test the real model, not only top-1.** Top-1 stayed equal here while all logits differed; a
-  top-1-only check would have passed a broken route.
-- **Association can dominate the leaf.** Restoring exactness reversed every speed result; a
-  thread-count or TPR sweep is not the fix.
-- **Record the negative result.** Keeping the rejected artifact prevents a later session from
-  reopening the same mapping as a fresh idea.
+[hipEngine reopened the comparison](https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/docs/ROOFLINE.md#1213-q8-decode-faster-kernels-with-a-different-reduction-order) because production allows reordered arithmetic.
+Its existing `gguf_q8_0_wave_rows` kernel nearly matched the port, so a whole-model
+retest needs no new kernel. For UD-Q4_K_M, hipEngine estimates a saving of
+0.39 ms/token (3–4% at 93 tok/s). The matched decode comparison and model-quality
+checks are still open.
 
 <!-- BEGIN GENERATED REFERENCES -->
 
 ## References
 
-- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/main/docs/ROOFLINE.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/main/benchmarks/results/2026-07-22-gpu1-q3-q8-blockserial-decode-rejected.json>)
+- [shisa-ai/hipEngine](<https://github.com/shisa-ai/hipengine>) — [Citation 1](<https://github.com/shisa-ai/hipEngine>), [Citation 2](<https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/docs/ROOFLINE.md>), [Citation 3](<https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/results/2026-07-22-gpu1-q3-q8-blockserial-decode-rejected.json>), [Citation 4](<https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/benchmarks/experiments/2027-01-01-q8-decode-from-vram-0Pu9ez0JdqPB.md>), [Citation 5](<https://github.com/shisa-ai/hipEngine/blob/d94259d512d31c88f57ba89ba5db4daf60b284a2/docs/EXECUTION-PROFILES.md>)
 
 ## Related techniques
 
+- [L2-cold benchmarking by rotating weight copies larger than L2](<../methodology/l2-cold-weight-rotation-benchmarks.md>)
+- [Gold-text NLL and retrieval model-quality gate calibrated against the gate's own round-off envelope](<../methodology/gold-text-nll-and-retrieval-model-quality-gate.md>)
 - [Deterministic fixed-order reductions instead of float atomics](<./deterministic-fixed-order-reductions.md>)
 - [Batch-invariant GEMM numerics (fixed shapes, pinned algorithms)](<./batch-invariant-gemm-numerics.md>)
 - [Golden-fixture and CPU-reference parity gates for every kernel](<../methodology/golden-reference-kernel-parity-gates.md>)
